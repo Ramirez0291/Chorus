@@ -1,0 +1,50 @@
+import type { AdapterRunInput } from '../core/types.js';
+import { finish, parseObject, runCli, type CliAdapterOptions } from './process.js';
+
+// TOML 字符串：Windows 路径里的反斜杠用单引号字面量最省事；路径里有单引号时才退回转义的双引号
+export function tomlString(value: string): string {
+  if (!value.includes("'")) return `'${value}'`;
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+export async function runCodex(input: AdapterRunInput, opts: CliAdapterOptions) {
+  const sandbox = input.mode === 'read' ? 'read-only' : 'workspace-write';
+  const args = input.resumeSessionId
+    // resume 没有 -C、-s、--add-dir：目录由 spawn 设置；沙箱用 -c 覆盖，否则续上的会话会沿用默认配置的权限。
+    // 2026-12-07 实测：可写会话用 -c sandbox_mode="read-only" 续上后确实写不了文件。
+    ? ['exec', 'resume', input.resumeSessionId, '-c', `sandbox_mode="${sandbox}"`, '--json', '--skip-git-repo-check']
+    : ['exec', '--json', '-s', sandbox, '-C', input.cwd, '--skip-git-repo-check'];
+  if (input.resumeSessionId && input.mode === 'write') {
+    // 续上的会话只认它原来的工作目录可写；每次写派遣都是新 worktree，要把本次目录加进可写根。
+    // 2026-12-07 实测：不加时 Codex 在新 worktree 里写不了文件；加了就能写。
+    args.splice(5, 0, '-c', `sandbox_workspace_write.writable_roots=[${tomlString(input.cwd)}]`);
+  }
+  args.push(...(opts.extraArgs ?? []), '-');
+  let id: unknown;
+  let reply: unknown;
+  let completed = false;
+  let failed = false;
+  let diagnostic = '';
+  const proc = await runCli('codex', opts, args, input, line => {
+    if (!line.trim()) return;
+    const event = parseObject(line);
+    if (!event || typeof event.type !== 'string') {
+      failed = true;
+      diagnostic ||= 'Invalid Codex JSONL event';
+      return;
+    }
+    input.onEvent?.({ type: event.type, raw: event });
+    if (event.type === 'thread.started') id = event.thread_id;
+    if (event.type === 'item.completed') {
+      const item = event.item;
+      // item.error 是配置警告。只从 agent_message 更新最后一条回复。
+      if (item && typeof item === 'object' && 'type' in item && item.type === 'agent_message' && 'text' in item) reply = item.text;
+    }
+    if (event.type === 'turn.completed') completed = true;
+    if (event.type === 'turn.failed' || event.type === 'error') {
+      failed = true;
+      diagnostic = line;
+    }
+  });
+  return finish(input, proc, completed && !failed, id, reply, diagnostic || 'Incomplete Codex turn');
+}

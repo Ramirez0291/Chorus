@@ -1,0 +1,53 @@
+import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+
+const [vendor, ...args] = process.argv.slice(2);
+if (args.includes('--help')) process.exit(0);
+process.stdin.setEncoding('utf8');
+let stdin = '';
+for await (const chunk of process.stdin) stdin += chunk;
+
+const mode = process.env.CHORUS_FAKE_MODE;
+let descendant;
+if (mode === 'sleep') {
+  descendant = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', shell: false });
+}
+if (process.env.CHORUS_FAKE_CAPTURE) {
+  writeFileSync(process.env.CHORUS_FAKE_CAPTURE, JSON.stringify({ args, stdin, cwd: process.cwd(), descendant: descendant?.pid }));
+}
+if (descendant) {
+  await new Promise(resolve => descendant.once('close', resolve));
+  process.exit(0);
+}
+const resumeFlag = { codex: 'resume', agy: '--conversation', claude: '--resume' }[vendor];
+const idIndex = args.indexOf(resumeFlag);
+const badId = '00000000-0000-0000-0000-000000000000';
+const fixture = idIndex < 0 ? 'new' : args[idIndex + 1] === badId ? 'badresume' : 'resume';
+function read(ext) {
+  return readFileSync(new URL(`./fixtures/${vendor}-${fixture}.${ext}`, import.meta.url), 'utf8');
+}
+let stdout = read(vendor === 'codex' ? 'jsonl' : 'json');
+let stderr = read('stderr');
+let code = fixture === 'badresume' ? 1 : 0;
+if (mode === 'nonzero') {
+  stderr = 'x'.repeat(5000) + 'original error';
+  code = 2;
+} else if (mode === 'protocol-error') {
+  if (vendor === 'codex') stdout += '{"type":"turn.failed","error":{"message":"turn failed"}}\n';
+  if (vendor === 'agy') stdout = JSON.stringify({ ...JSON.parse(stdout), status: 'ERROR', error: 'turn failed' });
+  if (vendor === 'claude') stdout = JSON.stringify({ ...JSON.parse(stdout), is_error: true, result: 'turn failed' });
+} else if (mode === 'early-message') {
+  stdout = '{"type":"item.completed","item":{"type":"agent_message","text":"earlier reply"}}\r\n' + stdout.trimEnd();
+} else if (mode === 'incomplete') {
+  stdout = stdout.split('\n').filter(line => !line.includes('"turn.completed"')).join('\n');
+} else if (mode === 'error-event') {
+  stdout += '{"type":"error","message":"turn failed"}\n';
+} else if (mode === 'malformed') {
+  stdout = '{broken';
+} else if (mode === 'print-timeout') {
+  code = 3;
+  stderr = '[agy] print timeout after 2s';
+}
+process.stdout.write(stdout);
+process.stderr.write(stderr);
+process.exitCode = code;

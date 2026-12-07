@@ -1,0 +1,373 @@
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { buildHandoff } from './core/context.js';
+import { defaultHome } from './core/db.js';
+import { runGates, type GateResult } from './core/gates.js';
+import { parseReport } from './core/report.js';
+import type { ChorusStore } from './core/store.js';
+import {
+  BOARD_BODY_MAX,
+  ChorusError,
+  type Adapter,
+  type AdapterRunResult,
+  type BoardKind,
+  type Dispatch,
+  type DispatchMode,
+  type HandoffPacket,
+  type ParsedReport,
+  type Vendor,
+} from './core/types.js';
+import * as realWorktree from './core/worktree.js';
+
+export interface WorktreeApi {
+  isGitRepo(dir: string): Promise<boolean>;
+  createWorktree(input: { repoPath: string; baseRef: string; branch: string; path: string }): Promise<{ path: string; branch: string; baseCommit: string }>;
+  worktreeDiff(worktreePath: string, baseCommit: string): Promise<{ stat: string; patch: string; filesChanged: number }>;
+  commitAll(worktreePath: string, message: string): Promise<string | null>;
+}
+
+export interface RunnerDeps {
+  adapterFor: (vendor: Vendor) => Adapter;
+  worktree?: WorktreeApi;
+  home?: string;
+  // 每隔多久查一次“是否已被人放弃”，测试可调小
+  abandonPollMs?: number;
+  log?: (line: string) => void;
+}
+
+export interface ExecuteOptions {
+  instruction?: string;
+  timeoutMs?: number;
+  maxTokens?: number;
+}
+
+export interface RunDispatchInput extends ExecuteOptions {
+  taskId: string;
+  vendor: Vendor;
+  profile?: string;
+  mode: DispatchMode;
+  idemKey?: string;
+  replace?: boolean;
+}
+
+export interface RunDispatchResult {
+  dispatch: Dispatch;
+  reused: boolean;
+  handoffMode: HandoffPacket['mode'] | null;
+  resumed: boolean;
+  report: ParsedReport | null;
+  gateResults: GateResult[];
+  branch: string | null;
+  diffStat: string | null;
+  notes: string[];
+}
+
+const DEFAULT_TIMEOUT_MS = 20 * 60_000;
+const MAX_ITEMS_PER_KIND = 10;
+
+export function branchName(taskId: string, dispatchId: number): string {
+  return `chorus/${taskId}/d${dispatchId}`;
+}
+
+function clip(text: string): string {
+  const t = text.trim();
+  return t.length > BOARD_BODY_MAX ? t.slice(0, BOARD_BODY_MAX - 1) + '…' : t;
+}
+
+function isStale(err: unknown): boolean {
+  return err instanceof ChorusError && err.code === 'stale_dispatch';
+}
+
+export async function runDispatch(store: ChorusStore, input: RunDispatchInput, deps: RunnerDeps): Promise<RunDispatchResult> {
+  const { dispatch, reused } = store.createDispatch({
+    taskId: input.taskId,
+    vendor: input.vendor,
+    profile: input.profile,
+    mode: input.mode,
+    idemKey: input.idemKey,
+    replace: input.replace,
+  });
+  if (reused) {
+    // 幂等：同一个请求重发，不再跑第二遍
+    return { dispatch, reused: true, handoffMode: null, resumed: false, report: null, gateResults: [], branch: null, diffStat: null, notes: ['idem_key 已存在，返回原派遣'] };
+  }
+  return executeDispatch(store, dispatch.dispatchId, input, deps);
+}
+
+// 执行一条已建好的 pending 派遣（CLI 的 --detach 会在后台进程里调用它）
+export async function executeDispatch(store: ChorusStore, dispatchId: number, opts: ExecuteOptions, deps: RunnerDeps): Promise<RunDispatchResult> {
+  const wt = deps.worktree ?? realWorktree;
+  const home = deps.home ?? defaultHome();
+  const log = deps.log ?? (() => {});
+  const notes: string[] = [];
+  let dispatch = store.getDispatch(dispatchId);
+  const taskId = dispatch.taskId;
+  const task = store.getTask(taskId);
+  const result: RunDispatchResult = {
+    dispatch,
+    reused: false,
+    handoffMode: null,
+    resumed: false,
+    report: null,
+    gateResults: [],
+    branch: null,
+    diffStat: null,
+    notes,
+  };
+  const fail = (error: string): RunDispatchResult => {
+    try {
+      result.dispatch = store.reportDispatch(taskId, dispatchId, { outcome: 'failed', error });
+    } catch (err) {
+      if (!isStale(err)) throw err;
+      notes.push('上报失败结果时已被围栏拒绝（派遣已被放弃或替换）');
+      result.dispatch = store.getDispatch(dispatchId);
+    }
+    return result;
+  };
+
+  // ---- 0. 先领取（pending → running，记 runner 自己的 pid 供孤儿扫描）。
+  // 必须在建 worktree 之前：否则重复启动的第二个 runner 会撞上已存在的 worktree 路径，再把正在跑的派遣报成失败。----
+  try {
+    dispatch = store.claimDispatch(taskId, dispatchId, { pid: process.pid });
+  } catch (err) {
+    if (isStale(err) || (err instanceof ChorusError && err.code === 'invalid_state')) {
+      notes.push(isStale(err) ? '开跑前已被放弃' : '这条派遣已被另一个 runner 领取，本进程不重复运行');
+      result.dispatch = store.getDispatch(dispatchId);
+      return result;
+    }
+    throw err;
+  }
+
+  // ---- 1. 工作目录：写任务一律独立 worktree，读任务直接在仓库里只读运行 ----
+  let cwd = task.repoPath ? path.resolve(task.repoPath) : process.cwd();
+  let baseCommit: string | null = null;
+  if (dispatch.mode === 'read') {
+    // 只读审查看的是最新一次成功改动的 worktree，而不是还没合并的主分支
+    const lastWrite = store
+      .listDispatches(taskId)
+      .filter((d) => d.mode === 'write' && d.status === 'succeeded' && d.worktreePath && existsSync(d.worktreePath))
+      .pop();
+    if (lastWrite?.worktreePath) {
+      cwd = lastWrite.worktreePath;
+      notes.push(`只读审查在 d${lastWrite.dispatchId} 的 worktree 里进行：${cwd}`);
+    }
+  }
+  if (dispatch.mode === 'write') {
+    if (!task.repoPath || !(await wt.isGitRepo(task.repoPath))) return fail('写任务需要任务绑定一个 git 仓库（repoPath）');
+    // 接着上一次成功的写派遣的分支继续，没有就从 baseRef 开始
+    const prev = store
+      .listDispatches(taskId)
+      .filter((d) => d.mode === 'write' && d.status === 'succeeded' && d.dispatchId < dispatchId)
+      .pop();
+    const baseRef = prev ? branchName(taskId, prev.dispatchId) : task.baseRef ?? 'HEAD';
+    const branch = branchName(taskId, dispatchId);
+    const wtPath = path.join(home, 'worktrees', taskId, `d${dispatchId}`);
+    try {
+      const created = await wt.createWorktree({ repoPath: task.repoPath, baseRef, branch, path: wtPath });
+      cwd = created.path;
+      baseCommit = created.baseCommit;
+      result.branch = created.branch;
+      notes.push(`worktree ${created.path}（分支 ${created.branch}，基于 ${baseRef}）`);
+    } catch (err) {
+      return fail(`创建 worktree 失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // ---- 2. 记下 worktree 路径 ----
+  if (dispatch.mode === 'write') {
+    try {
+      dispatch = store.markRunning(taskId, dispatchId, { worktreePath: cwd });
+    } catch (err) {
+      if (!isStale(err)) throw err;
+      notes.push('建好 worktree 时派遣已被放弃');
+      result.dispatch = store.getDispatch(dispatchId);
+      return result;
+    }
+  }
+
+  const adapter = deps.adapterFor(dispatch.vendor);
+  const runOnce = async (handoff: HandoffPacket): Promise<AdapterRunResult> => {
+    const prompt = opts.instruction?.trim()
+      ? handoff.text.replace('## 硬约束', `## 本次派遣要做的事\n${opts.instruction.trim()}\n\n## 硬约束`)
+      : handoff.text;
+    const ac = new AbortController();
+    // 别人在外面 abandon 了这次派遣：杀掉 worker，核实进程退出（worker-stop）
+    const poll = setInterval(() => {
+      try {
+        if (store.getDispatch(dispatchId).status === 'abandoned') ac.abort();
+      } catch {
+        /* 库被锁时下一轮再看 */
+      }
+    }, deps.abandonPollMs ?? 2000);
+    try {
+      return await adapter.run({
+        prompt,
+        cwd,
+        mode: dispatch.mode,
+        resumeSessionId: handoff.mode === 'resume' ? handoff.nativeSessionId : null,
+        timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        signal: ac.signal,
+        onSpawn: (pid) => {
+          store.audit('worker_spawned', { taskId, dispatchId, detail: { pid, vendor: dispatch.vendor } });
+          log(`worker pid ${pid}`);
+        },
+      });
+    } finally {
+      clearInterval(poll);
+    }
+  };
+
+  // ---- 3. 交接包 + 运行；续会话失败就丢游标，用新会话在同一次派遣里重来 ----
+  let handoff = buildHandoff(store, { taskId, dispatchId, vendor: dispatch.vendor, profile: dispatch.profile, maxTokens: opts.maxTokens, workdir: cwd });
+  result.handoffMode = handoff.mode;
+  log(`handoff ${handoff.mode}，约 ${handoff.estimatedTokens} tokens，含 ${handoff.includedEntryIds.length} 条，省略 ${handoff.droppedEntryIds.length} 条`);
+  let run = await runOnce(handoff);
+  if (handoff.mode === 'resume' && !run.resumed && run.outcome === 'failed') {
+    store.audit('resume_failed', { taskId, dispatchId, detail: { nativeSessionId: handoff.nativeSessionId, stderr: run.stderrTail.slice(-500) } });
+    let dropped = false;
+    try {
+      // 带围栏：已被替换的旧 runner 不能删掉新派遣正在用的会话
+      store.dropProviderSession(taskId, dispatch.vendor, dispatch.profile, { dispatchId });
+      dropped = true;
+    } catch (err) {
+      if (!isStale(err)) throw err;
+    }
+    if (dropped) {
+      notes.push(`原生会话 ${handoff.nativeSessionId} 续不上，已丢弃游标并用新会话重来`);
+      handoff = buildHandoff(store, { taskId, dispatchId, vendor: dispatch.vendor, profile: dispatch.profile, maxTokens: opts.maxTokens, workdir: cwd });
+      result.handoffMode = handoff.mode;
+      run = await runOnce(handoff);
+    }
+  }
+  result.resumed = run.resumed;
+
+  // 最后一条消息和 stderr 留档在本地（不上布告板）
+  const logDir = path.join(home, 'logs');
+  mkdirSync(logDir, { recursive: true });
+  writeFileSync(path.join(logDir, `d${dispatchId}.final.md`), `${run.finalText}\n\n<!-- outcome=${run.outcome} exit=${run.exitCode} session=${run.nativeSessionId} -->\n\n${run.stderrTail}`, 'utf8');
+
+  if (store.getDispatch(dispatchId).status === 'abandoned') {
+    // 照常去上报一次：围栏会拒绝并在审计里留下 stale_dispatch，这就是“诈尸被拦”的证据
+    try {
+      store.reportDispatch(taskId, dispatchId, { outcome: run.outcome === 'completed' ? 'succeeded' : 'failed', summary: run.finalText.slice(-300) });
+    } catch (err) {
+      if (!isStale(err)) throw err;
+    }
+    notes.push('运行期间被放弃或被新派遣替换，worker 已终止；迟到的回报被围栏拒绝（见审计 stale_dispatch）');
+    result.dispatch = store.getDispatch(dispatchId);
+    return result;
+  }
+  if (run.outcome !== 'completed') {
+    const why = run.outcome === 'start_failed' ? '拉不起 worker' : run.outcome === 'timeout' ? '超时被终止' : run.outcome === 'interrupted' ? '被中断' : '运行失败';
+    return fail(`${run.outcome}: ${why}（exit=${run.exitCode}）${run.stderrTail ? '\n' + run.stderrTail.slice(-800) : ''}`);
+  }
+
+  // ---- 4. 解析回报，结论写上布告板（受围栏保护）----
+  const report = parseReport(run.finalText);
+  result.report = report;
+  const authorName = `${dispatch.vendor}#d${dispatchId}`;
+  try {
+    const post = (kind: BoardKind, items: string[]) => {
+      for (const body of items.slice(0, MAX_ITEMS_PER_KIND)) store.postEntry({ taskId, kind, body: clip(body), author: authorName, dispatchId });
+    };
+    post('milestone', report.milestones);
+    post('question', report.questions);
+    post('artifact_ref', report.artifacts);
+    for (const a of report.needsApproval.slice(0, MAX_ITEMS_PER_KIND)) {
+      store.requestApproval({ taskId, dispatchId, kind: 'human_permission', action: a.action, scope: a.scope });
+    }
+    if (report.status === 'missing') store.audit('report_missing', { taskId, dispatchId });
+  } catch (err) {
+    if (!isStale(err)) throw err;
+    notes.push('写布告板时被围栏拒绝，结果丢弃');
+    result.dispatch = store.getDispatch(dispatchId);
+    return result;
+  }
+
+  // ---- 5. 写任务：看 diff，跑硬门禁，过了才在 worktree 自己的分支上提交 ----
+  let outcome: 'succeeded' | 'failed' = report.status === 'failed' ? 'failed' : 'succeeded';
+  let error: string | null = report.status === 'failed' ? report.summary || 'worker 报告失败' : null;
+  if (dispatch.mode === 'write' && baseCommit) {
+    const diff = await wt.worktreeDiff(cwd, baseCommit);
+    result.diffStat = diff.stat;
+    writeFileSync(path.join(logDir, `d${dispatchId}.diff`), diff.patch, 'utf8');
+    if (diff.filesChanged > 0 && outcome === 'succeeded') {
+      if (task.gates.length) {
+        result.gateResults = await runGates(task.gates, cwd);
+        const bad = result.gateResults.find((g) => !g.passed);
+        if (bad) {
+          outcome = 'failed';
+          error = `gate_blocked: \`${bad.command}\` exit=${bad.exitCode}${bad.timedOut ? '（超时）' : ''}\n${bad.outputTail.slice(-800)}`;
+        }
+      }
+      if (outcome === 'succeeded') {
+        const sha = await wt.commitAll(cwd, `chorus ${taskId} d${dispatchId}: ${(report.summary || 'changes').slice(0, 72)}`);
+        try {
+          store.postEntry({
+            taskId,
+            kind: 'artifact_ref',
+            body: clip(`d${dispatchId} 改动 ${diff.filesChanged} 个文件，待协调者验收合并。\n${diff.stat}`),
+            refs: [result.branch ?? '', sha ?? ''].filter(Boolean),
+            author: 'chorus',
+            dispatchId,
+          });
+        } catch (err) {
+          if (!isStale(err)) throw err;
+        }
+      }
+    }
+  }
+
+  // ---- 6. 上报（围栏），确认交付后才推进会话游标 ----
+  const summary = [report.status === 'question' ? '（有问题待回答）' : '', report.summary || run.finalText.trim().slice(-300)].join('').trim();
+  try {
+    result.dispatch = store.reportDispatch(taskId, dispatchId, { outcome, summary, error, nativeSessionId: run.nativeSessionId });
+  } catch (err) {
+    if (!isStale(err)) throw err;
+    notes.push('上报时被围栏拒绝（派遣已被放弃或替换），结果不算数');
+    result.dispatch = store.getDispatch(dispatchId);
+    return result;
+  }
+  if (run.nativeSessionId) {
+    // 本次派遣自己写上去的条目不必再回放给它；但中间夹了别人的新条目就只推进到交接包覆盖的位置
+    const after = store.entriesSince(taskId, handoff.uptoSeq);
+    const onlyOwn = after.every((e) => e.dispatchId === dispatchId);
+    const uptoSeq = onlyOwn && after.length ? after[after.length - 1]!.seq : handoff.uptoSeq;
+    try {
+      // 带 dispatchId：上报之后、推进游标之前如果已有更新的派遣，旧 runner 不能拿旧会话覆盖新会话
+      store.confirmDelivery({ taskId, vendor: dispatch.vendor, profile: dispatch.profile, workdir: cwd, nativeSessionId: run.nativeSessionId, uptoSeq, dispatchId });
+    } catch (err) {
+      if (!isStale(err)) throw err;
+      notes.push('推进会话游标前已有更新的派遣，游标保持不动');
+    }
+  }
+  return result;
+}
+
+// 孤儿扫描：状态还是 running、但 runner 进程已经不在 → 标成 unknown 等人对账，绝不自动重试
+export function scanOrphans(store: ChorusStore): number[] {
+  const marked: number[] = [];
+  for (const task of store.listTasks({ status: 'open' })) {
+    if (task.activeDispatchId === null) continue;
+    const d = store.getDispatch(task.activeDispatchId);
+    if (d.status !== 'running' || d.pid === null) continue;
+    if (d.pid === process.pid || isAlive(d.pid)) continue;
+    try {
+      store.markUnknown(task.taskId, d.dispatchId, `runner 进程 ${d.pid} 已不在，结果未知`);
+      marked.push(d.dispatchId);
+    } catch (err) {
+      // 另一个扫描刚标过、或派遣刚结束：跳过这条，继续查后面的
+      if (!(err instanceof ChorusError)) throw err;
+    }
+  }
+  return marked;
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
