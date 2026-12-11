@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none';">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chorus Flow</title>
+<link rel="stylesheet" href="flow.css">
+</head>
+<body>
+<header id="bar" role="toolbar" aria-label="信息流图工具栏">
+  <div class="seg" id="lens" role="group" aria-label="透镜">
+    <button type="button" data-v="vendor" aria-pressed="true" title="厂商协作（1）"><b>1</b><span>厂商协作</span></button>
+    <button type="button" data-v="weight" aria-pressed="false" title="信息体量（2）"><b>2</b><span>信息体量</span></button>
+    <button type="button" data-v="burn" aria-pressed="false" title="额度热力（3）"><b>3</b><span>额度热力</span></button>
+    <button type="button" data-v="health" aria-pressed="false" title="健康围栏（4）"><b>4</b><span>健康围栏</span></button>
+  </div>
+  <div class="seg" id="timemode" role="group" aria-label="时间轴模式">
+    <button type="button" data-v="compressed" aria-pressed="true" title="静默空档折叠成时间桥"><span>压缩时间轴</span><i>压缩</i></button>
+    <button type="button" data-v="linear" aria-pressed="false" title="按真实时间等比例"><span>真实比例</span><i>真实</i></button>
+    <button type="button" data-v="topo" aria-pressed="false" title="每个事件等距"><span>拓扑等距</span><i>等距</i></button>
+  </div>
+  <div class="grow"></div>
+  <div id="stats" aria-label="统计"></div>
+  <button type="button" class="tool warn" id="btn-warn" popovertarget="pop-warn" title="图谱警告" hidden></button>
+  <button type="button" class="tool" popovertarget="pop-layers" title="图层与过滤" aria-label="图层与过滤">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 14 5 8 8 2 5ZM2 8l6 3 6-3M2 11l6 3 6-3"/></svg><span>图层与过滤</span>
+  </button>
+  <button type="button" class="tool" id="btn-replay" aria-pressed="false" title="时间机回放（Space）" aria-label="时间机回放">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.8-4M2.5 2v3h3M8 5v3.2l2 1.3"/></svg><span>回放</span>
+  </button>
+  <button type="button" class="tool" id="btn-fit" title="适配全图（F）" aria-label="适配全图">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg><span>适配</span>
+  </button>
+  <button type="button" class="tool" popovertarget="pop-export" title="导出" aria-label="导出">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M5 7l3 3 3-3M2.5 11v2.5h11V11"/></svg><span>导出</span>
+  </button>
+  <button type="button" class="tool icon" id="btn-refresh" title="刷新" aria-label="刷新">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.7 4M13.5 2v3h-3"/></svg>
+  </button>
+</header>
+
+<div id="pop-layers" class="pop" popover="auto">
+  <h2>图层</h2>
+  <label><input type="checkbox" data-layer="memory"><u class="k-memory"></u>记忆共振边</label>
+  <label><input type="checkbox" data-layer="shared"><u class="k-shared"></u>共享文件边</label>
+  <label><input type="checkbox" data-layer="weak"><u class="k-weak"></u>弱推断边</label>
+  <label><input type="checkbox" data-layer="pruned"><u class="k-pruned"></u>显示未采纳支流</label>
+  <h2>厂商</h2>
+  <label><input type="checkbox" data-vendor="claude"><u class="k-claude"></u>Claude Code</label>
+  <label><input type="checkbox" data-vendor="codex"><u class="k-codex"></u>Codex</label>
+  <label><input type="checkbox" data-vendor="agy"><u class="k-agy"></u>Antigravity</label>
+  <h2>连线置信度</h2>
+  <p class="legend"><svg viewBox="0 0 26 6" aria-hidden="true"><path d="M0 3h26"/></svg>确证 <svg viewBox="0 0 26 6" aria-hidden="true"><path d="M0 3h26" stroke-dasharray="6 4"/></svg>强关联 <svg viewBox="0 0 26 6" aria-hidden="true"><path d="M0 3h26" stroke-dasharray="1.5 4"/></svg>推断</p>
+</div>
+
+<div id="pop-export" class="pop" popover="auto">
+  <button type="button" data-format="svg">SVG 矢量图</button>
+  <button type="button" data-format="html">交互 HTML</button>
+  <button type="button" data-format="mermaid">Mermaid 源码</button>
+  <button type="button" data-format="json">JSON 数据</button>
+</div>
+
+<div id="pop-warn" class="pop" popover="auto"><h2>图谱警告</h2><ul id="warn-list"></ul></div>
+
+<main id="stage">
+  <canvas id="cv" tabindex="0" role="application" aria-label="项目信息流图。拖拽平移，滚轮缩放，F 适配全图，Esc 清除高亮，1 到 4 切换透镜，空格回放。"></canvas>
+  <div id="pill" hidden></div>
+  <section id="empty" hidden><strong id="empty-title"></strong><p id="empty-text"></p></section>
+
+  <div id="mini"><canvas id="mini-cv" aria-hidden="true"></canvas><button type="button" id="mini-toggle" title="收起缩略图" aria-label="折叠缩略图" aria-expanded="true">▾</button></div>
+
+  <aside id="inspector" hidden aria-label="节点详情"></aside>
+
+  <section id="funnel" aria-labelledby="funnel-title" inert>
+    <header>
+      <div class="funnel-head"><h2 id="funnel-title"></h2><div id="funnel-meta"></div></div>
+      <div class="seg" id="funnel-weight" role="group" aria-label="流带权重">
+        <button type="button" data-v="returnChars" aria-pressed="true">回传信息量</button>
+        <button type="button" data-v="tokens" aria-pressed="false">Token 消耗</button>
+        <button type="button" data-v="impactScore" aria-pressed="false">影响分</button>
+      </div>
+      <button type="button" class="tool icon" id="funnel-close" title="关闭（Esc）" aria-label="关闭汇流漏斗">✕</button>
+    </header>
+    <div id="funnel-body"></div>
+  </section>
+
+  <section id="replay" aria-label="时间机回放" inert>
+    <button type="button" class="tool icon" id="rp-prev" title="上一步" aria-label="上一个事件">⏮</button>
+    <button type="button" class="tool icon" id="rp-play" title="播放 / 暂停（Space）" aria-label="播放">▶</button>
+    <button type="button" class="tool icon" id="rp-next" title="下一步" aria-label="下一个事件">⏭</button>
+    <div class="seg" id="rp-speed" role="group" aria-label="倍速">
+      <button type="button" data-v="1" aria-pressed="true">1x</button>
+      <button type="button" data-v="3" aria-pressed="false">3x</button>
+      <button type="button" data-v="10" aria-pressed="false">10x</button>
+    </div>
+    <input type="range" id="rp-range" min="0" max="1000" step="1" value="1000" aria-label="回放时刻">
+    <output id="rp-caption"></output>
+    <button type="button" class="tool icon" id="rp-close" title="退出回放" aria-label="退出回放">✕</button>
+  </section>
+
+  <div id="tip" role="tooltip" hidden></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+</main>
+<script src="flow.js"></script>
+</body>
+</html>
