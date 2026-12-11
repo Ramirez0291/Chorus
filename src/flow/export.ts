@@ -148,7 +148,7 @@ function html(graph: ProjectFlowGraph, assetsDir?: string): string {
     if (style.test(page)) page = page.replace(style, () => '<style>' + css + '</style>');
     else page = page.replace(/<\/head>/i, () => '<style>' + css + '</style></head>');
     const script = /<script\b(?=[^>]*\bsrc=["'](?:\.\/)?flow\.js(?:\?[^"']*)?["'])[^>]*>\s*<\/script\s*>/i;
-    const inline = '<script type="module">' + js + '</script>';
+    const inline = '<script>' + js + '</script>';
     return script.test(page) ? page.replace(script, () => inline) : page.replace(/<\/body>/i, () => inline + '</body>');
   } catch {
     return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${xml(graph.project.name)} · Chorus Flow</title><style>html{color-scheme:dark;background:#141518}body{margin:0;overflow:auto}svg{display:block}</style><body>${data}${svg(graph)}</body></html>`;

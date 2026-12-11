@@ -260,6 +260,9 @@ public sealed partial class MainWindow : Window
         return Task.FromResult(false);
     }
 
+    public bool HasRenderedFlowGraph =>
+        _roots.TryGetValue("workspace", out var page) && page is WorkspacePage wp && wp.HasRenderedFlowGraph;
+
     public void ResizeLogical(int width, int height)
     {
         var scale = Native.GetDpiForWindow(Hwnd) / 96.0;

@@ -1204,10 +1204,10 @@ function fitView(opts = {}) {
   const aw = W - HEAD_W - 48, ah = H - RULER_H - 28 - bottomInset();
   let k = clamp(Math.min(aw / Math.max(M.width, 200), ah / Math.max(M.height, 100)), MIN_K, 1.15);
   let wx = M.width / 2, sx = HEAD_W + 24 + aw / 2, wy = M.height / 2, sy = RULER_H + 14 + ah / 2;
-  if (opts.initial && k < 0.5) { // 初次打开保证能读，对齐到最近的活动
-    k = 0.5;
-    if (M.width * k > aw) { wx = M.width; sx = W - 30; }
-    if (M.height * k > ah) { wy = 0; sy = RULER_H + 12; }
+  if (opts.initial && k < 0.42) { // 初次打开尽量让五层与最近活跃流全貌可读，仅超大图才裁到最近活动区
+    k = Math.max(k, 0.36);
+    if (M.width * k > aw) { wx = M.width; sx = W - 26; }
+    if (M.height * k > ah) { wy = M.height * 0.5; sy = RULER_H + 14 + ah * 0.5; }
   }
   if (opts.instant) { view.k = k; view.x = sx - wx * k; view.y = sy - wy * k; viewAnim = zoom = inertia = null; invalidate(); }
   else animateTo(k, wx, wy, sx, sy);

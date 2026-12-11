@@ -23,7 +23,7 @@ internal sealed class WorkspacePage : PageBase
     private ProjectViewMode _viewMode = ProjectViewMode.Overview;
     private string? _selId;
     private string? _explicitFlowPath;
-    private int _flowDays = 7;
+    private int _flowDays = 1;
     private string _taskFilter = "open";
     private string _search = "";
     private bool _inspectorVisible = true;
@@ -231,6 +231,8 @@ internal sealed class WorkspacePage : PageBase
 
     public Task<bool> CaptureFlowPngAsync(string filePath) =>
         _flowControl?.CapturePreviewPngAsync(filePath) ?? Task.FromResult(false);
+
+    public bool HasRenderedFlowGraph => _flowControl?.HasRenderedGraph == true;
 
     public void OpenProjectFlow(string? repoPathOrProjectId, bool openFlow = true)
     {
@@ -695,10 +697,11 @@ internal sealed class WorkspacePage : PageBase
         {
             EnsureFlowHostMounted();
             var graph = await Svc.Call<JsonElement>("projectFlow", BuildFlowParams());
-            if (_viewMode != ProjectViewMode.Flow) return;
+            if (!IsLoaded || _viewMode != ProjectViewMode.Flow || App.Instance.Window is null) return;
 
             _lastFlowGraph = graph;
             _flowQueryKey = queryKey;
+            _flowLoading = false;
             IndexFlowNodes(graph);
             _flowControl?.PushGraphElement(graph);
             RenderFlowStageHeader();
@@ -709,6 +712,8 @@ internal sealed class WorkspacePage : PageBase
         }
         catch (Exception ex)
         {
+            _flowLoading = false;
+            if (!IsLoaded || App.Instance.Window is null) return;
             _flowError = ex.Message;
             RenderInspector();
         }

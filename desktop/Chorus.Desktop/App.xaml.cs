@@ -115,7 +115,25 @@ public partial class App : Application
             var flowPath = flowScreenshot;
             _ = Task.Run(async () =>
             {
-                await Task.Delay(7200);
+                if (!string.IsNullOrWhiteSpace(flowPath))
+                {
+                    // 等待信息流画布收到真实图谱并完成首次排版渲染（最多 20 秒）
+                    var deadline = Environment.TickCount64 + 20_000;
+                    while (Environment.TickCount64 < deadline)
+                    {
+                        var ready = false;
+                        var tcs = new TaskCompletionSource<bool>();
+                        UI?.TryEnqueue(() => { ready = Window?.HasRenderedFlowGraph == true; tcs.TrySetResult(ready); });
+                        await tcs.Task;
+                        if (ready) break;
+                        await Task.Delay(350);
+                    }
+                    await Task.Delay(900);
+                }
+                else
+                {
+                    await Task.Delay(6200);
+                }
                 UI?.TryEnqueue(async () =>
                 {
                     try

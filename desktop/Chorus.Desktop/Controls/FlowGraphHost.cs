@@ -27,6 +27,7 @@ internal sealed class FlowGraphHost : UserControl
     private bool _ready;
     private bool _suspended;
     private bool _disposed;
+    private bool _hasGraph;
     private string? _pendingGraphJson;
     private string? _pendingFocusNodeId;
 
@@ -36,6 +37,7 @@ internal sealed class FlowGraphHost : UserControl
     public event Action<string>? ExportRequested;
 
     public bool IsReady => _ready && _core is not null && !_disposed;
+    public bool HasRenderedGraph => _ready && _hasGraph && !_disposed;
 
     public FlowGraphHost()
     {
@@ -161,6 +163,7 @@ internal sealed class FlowGraphHost : UserControl
         {
             // 直接拼装外层信封，避免大 JSON 二次反序列化开销
             _core.PostWebMessageAsJson("{\"type\":\"graph\",\"data\":" + rawGraphJson + "}");
+            _hasGraph = true;
         }
         catch (Exception ex)
         {

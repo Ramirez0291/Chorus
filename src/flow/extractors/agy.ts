@@ -47,10 +47,13 @@ function readTranscript(file: string, session: NativeSession, cache?: FlowCacheD
     const planner = obj(row.planner_response ?? row.plannerResponse);
     const system = obj(row.system_message ?? row.systemMessage);
     if (type === 'USER_INPUT' && ['USER_EXPLICIT', 'USER_INPUT_SOURCE_USER_EXPLICIT'].includes(str(row.source ?? user.source) ?? '')) {
-      const text = textOf(user.content ?? user.text ?? user.userResponse ?? user.user_response ?? user.prompt ?? row.content ?? row.text);
+      let text = textOf(user.content ?? user.text ?? user.userResponse ?? user.user_response ?? user.prompt ?? row.content ?? row.text);
+      const req = /<USER_REQUEST>\s*([\s\S]*?)(?:<\/USER_REQUEST>|$)/i.exec(text);
+      if (req) text = req[1] ?? text;
+      text = text.replace(/<\/?USER_REQUEST>/gi, '').trim();
       turnId = 'step:' + step;
       workflow = undefined;
-      if (text.trim()) session.turns.push({ id: turnId, at, kind: 'human', text: clipText(text) });
+      if (text) session.turns.push({ id: turnId, at, kind: 'human', text: clipText(text) });
     } else if (type === 'SYSTEM_MESSAGE') {
       const text = textOf(system.content ?? system.text ?? row.content ?? row.text);
       const sender = /\[Message\][^\r\n]*\bsender=([\w-]+)/.exec(text)?.[1];

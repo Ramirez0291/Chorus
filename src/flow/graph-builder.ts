@@ -140,8 +140,14 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
     const startedAt = Math.min(...[session.startedAt, ...matching.map(dispatch => dispatch.startedAt ?? dispatch.at)].filter(at => at > 0), Infinity);
     const endedAt = Math.max(session.lastAt, ...matching.map(dispatch => dispatch.finishedAt ?? dispatch.at));
     const id = 'lane:session:' + key;
-    lanes.set(id, { ...lane(id, 'session', session.vendor, session.vendor, Number.isFinite(startedAt) ? startedAt : endedAt, endedAt),
-      vendor: session.vendor, sessionId: session.id, taskId: first?.taskId, dispatchId: first?.id, sublabel: session.model ?? first?.model ?? null,
+    const firstHuman = session.turns.find(t => t.kind === 'human')?.text;
+    const taskTitle = first ? taskIndex.get(first.taskId)?.title : undefined;
+    const laneTitle = first
+      ? `d${first.id} · ${short(taskTitle ?? session.vendor).slice(0, 22)}`
+      : firstHuman ? short(firstHuman).slice(0, 24) : (session.role ?? session.vendor);
+    const laneSub = [session.vendor, session.model ?? first?.model].filter(Boolean).join(' · ');
+    lanes.set(id, { ...lane(id, 'session', laneTitle, session.vendor, Number.isFinite(startedAt) ? startedAt : endedAt, endedAt),
+      vendor: session.vendor, sessionId: session.id, taskId: first?.taskId, dispatchId: first?.id, sublabel: laneSub || null,
       cwd: session.cwd, worktreePath: first?.worktreePath, branch: first?.branch ?? session.branch, model: session.model ?? first?.model,
       effort: session.effort ?? first?.effort, ...tokenFields(session.usage ?? first?.usage ?? null),
       active: ACTIVE.has(session.status ?? 'ok') || matching.some(dispatch => ACTIVE.has(flowStatus(dispatch))) });
@@ -166,8 +172,8 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
     const at = dispatch.startedAt ?? dispatch.at;
     const status = flowStatus(dispatch);
     if (!lanes.has(laneId)) lanes.set(laneId, {
-      ...lane(laneId, 'session', dispatch.vendor, dispatch.vendor, at, dispatch.finishedAt ?? at), vendor: dispatch.vendor, taskId: dispatch.taskId,
-      dispatchId: dispatch.id, sessionId: dispatch.nativeSessionId, sublabel: taskIndex.get(dispatch.taskId)?.title ?? null,
+      ...lane(laneId, 'session', `d${dispatch.id} · ${short(taskIndex.get(dispatch.taskId)?.title ?? dispatch.vendor).slice(0, 22)}`, dispatch.vendor, at, dispatch.finishedAt ?? at), vendor: dispatch.vendor, taskId: dispatch.taskId,
+      dispatchId: dispatch.id, sessionId: dispatch.nativeSessionId, sublabel: [dispatch.vendor, dispatch.model, dispatch.mode].filter(Boolean).join(' · '),
       model: dispatch.model, effort: dispatch.effort, active: ACTIVE.has(status), worktreePath: dispatch.worktreePath,
       branch: dispatch.branch, cwd: dispatch.cwd, ...tokenFields(dispatch.usage),
     });
@@ -548,7 +554,7 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
   }
   maxAt ||= now;
   if (!Number.isFinite(minAt)) minAt = maxAt;
-  const ordered = [...lanes.values()].sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
+  const ordered = [...lanes.values()].sort((a, b) => b.endedAt - a.endedAt || b.startedAt - a.startedAt || a.id.localeCompare(b.id));
   ordered.unshift(lane(HUMAN, 'human', 'Human', 'human', minAt, maxAt));
   ordered.push(lane(ARTIFACTS, 'artifacts', 'Artifacts', 'chorus', minAt, maxAt), lane(GIT, 'git', 'Git', 'git', minAt, maxAt));
   ordered.forEach((item, order) => { item.order = order; });
