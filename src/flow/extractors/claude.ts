@@ -159,12 +159,18 @@ function applyReturn(spawn: AgentSpawn, entry: ReturnEvent): void {
 export class ClaudeExtractor {
   constructor(private readonly sources: readonly string[] = [path.join(homedir(), '.claude', 'projects')], private readonly cache?: FlowCacheDb) {}
 
-  async extract(): Promise<NativeSession[]> {
+  async extract(since?: number): Promise<NativeSession[]> {
     const result: NativeSession[] = [];
+    const cutoff = since !== undefined && since > 0 ? since - 2 * 86_400_000 : 0;
+    const fsPromises = cutoff > 0 ? await import('node:fs/promises') : null;
     for (const source of this.sources) {
       for (const dir of [source, ...await directories(source)]) {
         for (const file of await entries(dir)) {
           if (!file.endsWith('.jsonl')) continue;
+          if (fsPromises) {
+            const info = await fsPromises.stat(file).catch(() => null);
+            if (info && info.mtimeMs < cutoff) continue;
+          }
           const id = path.basename(file, '.jsonl');
           const parent = await readClaude(file, id, this.cache);
           const agentDir = path.join(dir, id, 'subagents');

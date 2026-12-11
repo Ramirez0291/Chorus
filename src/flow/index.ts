@@ -1,10 +1,9 @@
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { defaultHome, resolveDbPath } from '../core/db.js';
-import type { ChorusConfig } from '../core/config.js';
+import type { ChorusConfig, CommandAction } from '../panel/types.js';
 import { CommandBuilder, detectCliPrefix, quoteArg } from '../panel/commands.js';
 import { ReadOnlyDb } from '../panel/readonly.js';
-import type { CommandAction } from '../panel/types.js';
 import { FlowCacheDb } from './cache-db.js';
 import { AgyExtractor } from './extractors/agy.js';
 import { ChorusExtractor } from './extractors/chorus.js';
@@ -122,7 +121,7 @@ export class FlowService {
     const built = cached && now - cached.builtAt < 60_000 ? cached : await this.load(opts);
     const node = built.graph.nodes.find(node => node.id === opts.nodeId);
     if (!node) throw new Error('Flow node not found');
-    const dispatch = node.dispatchId === undefined ? undefined : built.dispatches.get(node.dispatchId);
+    const dispatch = typeof node.dispatchId === 'number' ? built.dispatches.get(node.dispatchId) : undefined;
     const files = dispatch && node.kind === 'chorus_dispatch' ? await this.chorus.detail(dispatch.id) : null;
     const text = files?.final.text ?? built.text.get(node.id) ?? node.summary ?? null;
     const fullText = text?.slice(0, 64_000) ?? null;
@@ -159,8 +158,11 @@ export class FlowService {
     const projects = await this.discover(now - days * DAY, opts);
     let selected = explicit ? projects.find(data => data.project.projectId === explicit.projectId) : undefined;
     if (!explicit && opts.taskId) selected = projects.find(data => data.chorus.tasks.some(task => task.id === opts.taskId));
-    if (!explicit && opts.sessionId) selected ??= projects.find(data => data.sessions.some(session => session.id === opts.sessionId)
-      || data.chorus.dispatches.some(dispatch => dispatch.nativeSessionId === opts.sessionId));
+    if (!explicit && opts.sessionId) {
+      const bare = opts.sessionId.replace(/^(?:codex|claude|agy):/, '');
+      selected ??= projects.find(data => data.sessions.some(session => session.id === opts.sessionId || session.id === bare || keyOf(session) === opts.sessionId)
+        || data.chorus.dispatches.some(dispatch => dispatch.nativeSessionId === opts.sessionId || dispatch.nativeSessionId === bare));
+    }
     if (!explicit && !selected && (opts.taskId || opts.sessionId)) throw new Error('Flow task or session not found');
     selected ??= explicit ? this.emptyProject(explicit) : projects[0] ?? this.emptyProject(await this.resolver.resolve(this.home));
     const built = await this.build(selected, { ...opts, days }, now, true);
@@ -177,7 +179,7 @@ export class FlowService {
 
   private async discover(since: number, focus: Query = {}): Promise<ProjectData[]> {
     const [claude, agy, codex, chorus] = await Promise.all([
-      this.claude.extract(), this.agy.extract(), this.codex.extract(), this.chorus.extract(since, focus.taskId, focus.sessionId),
+      this.claude.extract(since), this.agy.extract(since), this.codex.extract(since), this.chorus.extract(since, focus.taskId, focus.sessionId),
     ]);
     const sessions = [...new Map([...claude, ...agy, ...codex].map(session => [keyOf(session), session])).values()];
     const sessionByKey = new Map(sessions.map(session => [keyOf(session), session]));
@@ -186,7 +188,8 @@ export class FlowService {
       if (session.parentId) sessionParent.set(keyOf(session), keyOf({ vendor: session.vendor, id: session.parentId }));
       for (const spawn of session.spawns) if (spawn.agentId) sessionParent.set(keyOf({ vendor: session.vendor, id: spawn.agentId }), keyOf(session));
     }
-    const dispatches = chorus.dispatches.filter(dispatch => recentDispatch(dispatch, since) || dispatch.taskId === focus.taskId || dispatch.nativeSessionId === focus.sessionId && !!focus.sessionId);
+    const focusBareSession = focus.sessionId?.replace(/^(?:codex|claude|agy):/, '');
+    const dispatches = chorus.dispatches.filter(dispatch => recentDispatch(dispatch, since) || dispatch.taskId === focus.taskId || (!!focusBareSession && (dispatch.nativeSessionId === focus.sessionId || dispatch.nativeSessionId === focusBareSession)));
     const dispatchesByTask = new Map<string, ChorusDispatch[]>();
     const byNative = new Map<string, ChorusDispatch>();
     for (const dispatch of dispatches) {
@@ -195,7 +198,7 @@ export class FlowService {
       dispatchesByTask.set(dispatch.taskId, group);
       if (dispatch.nativeSessionId) byNative.set(keyOf({ vendor: dispatch.vendor, id: dispatch.nativeSessionId }), dispatch);
     }
-    const active = new Set(sessions.filter(session => session.lastAt >= since || session.id === focus.sessionId || byNative.has(keyOf(session))).map(keyOf));
+    const active = new Set(sessions.filter(session => session.lastAt >= since || session.id === focus.sessionId || session.id === focusBareSession || keyOf(session) === focus.sessionId || byNative.has(keyOf(session))).map(keyOf));
     for (const key of active) {
       const parent = sessionParent.get(key);
       if (parent && sessionByKey.has(parent)) active.add(parent);

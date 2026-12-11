@@ -6,6 +6,7 @@ import { ChorusError, VENDORS } from '../core/types.js';
 import { SecretDetectedError } from '../memory/secret-guard.js';
 import { CommandBuilder, cliScriptPath, detectCliPrefix } from './commands.js';
 import { settingsView } from './env.js';
+import { FlowService, type FlowExportFormat } from '../flow/index.js';
 import { MemoryBridgeController } from './memory-bridge.js';
 import { NativeUsage } from './native-usage.js';
 import { ProviderQuotas } from './provider-quotas.js';
@@ -35,6 +36,8 @@ export interface BridgeOptions {
   /** 多久查一次库有没有新提交，默认 1 秒（只是一次 PRAGMA 和一次 stat） */
   pollMs?: number;
   version?: string;
+  /** 可选覆盖信息流图的原生日志目录与缓存（测试隔离用） */
+  flowSources?: { claude?: readonly string[]; agy?: readonly string[]; codex?: readonly string[] };
 }
 
 export interface ChangedEvent {
@@ -85,6 +88,12 @@ export async function runBridge(opts: BridgeOptions): Promise<void> {
   const probeLifetime = new AbortController();
   const providerQuotas = new ProviderQuotas({ signal: probeLifetime.signal });
   const memoryCtrl = new MemoryBridgeController(home, now);
+  const flowService = new FlowService({
+    home,
+    now: () => now().getTime(),
+    cliPrefix: loadConfig(home).panel.cliPrefix,
+    sources: opts.flowSources,
+  });
   const views = new PanelViews(db, {
     home,
     isDefaultHome,
@@ -227,6 +236,54 @@ export async function runBridge(opts: BridgeOptions): Promise<void> {
     ['ruleSave', (p) => memoryCtrl.saveRule(p)],
     ['ruleDelete', (p) => memoryCtrl.deleteRule(p)],
     ['doctor', () => memoryCtrl.doctor()],
+    // ---- 项目可交互信息流图（只读多源聚合 + 派生缓存 + 脱敏导出） ----
+    ['flowProjects', (p) => flowService.listProjects({ days: optInt(p, 'days') ?? 7 })],
+    [
+      'projectFlow',
+      (p) => {
+        if (p.includePrivateMemory !== undefined && typeof p.includePrivateMemory !== 'boolean') {
+          throw new BadRequest('includePrivateMemory 必须是布尔值', 'includePrivateMemory');
+        }
+        return flowService.getProjectFlow({
+          projectId: optStr(p, 'projectId', 512),
+          repoPath: optStr(p, 'repoPath', 512),
+          taskId: optStr(p, 'taskId', 64),
+          sessionId: optStr(p, 'sessionId', 160),
+          days: optInt(p, 'days') ?? 7,
+          includePrivateMemory: p.includePrivateMemory === true,
+        });
+      },
+    ],
+    [
+      'flowNodeDetail',
+      (p) => {
+        const projectId = optStr(p, 'projectId', 512);
+        const nodeId = optStr(p, 'nodeId', 256);
+        if (!projectId) throw new BadRequest('缺少 projectId', 'projectId');
+        if (!nodeId) throw new BadRequest('缺少 nodeId', 'nodeId');
+        return flowService.getNodeDetail({ projectId, nodeId, days: optInt(p, 'days') ?? 7 });
+      },
+    ],
+    [
+      'exportFlow',
+      (p) => {
+        const projectId = optStr(p, 'projectId', 512);
+        const format = optStr(p, 'format', 16);
+        if (!projectId) throw new BadRequest('缺少 projectId', 'projectId');
+        if (!format || !['svg', 'html', 'mermaid', 'json'].includes(format)) {
+          throw new BadRequest('format 只能是 svg / html / mermaid / json', 'format');
+        }
+        if (p.redact !== undefined && typeof p.redact !== 'boolean') {
+          throw new BadRequest('redact 必须是布尔值', 'redact');
+        }
+        return flowService.exportFlow({
+          projectId,
+          format: format as FlowExportFormat,
+          days: optInt(p, 'days') ?? 7,
+          redact: p.redact !== false,
+        });
+      },
+    ],
     ['rev', () => snapshot(views.rev(configPath(home)))],
   ]);
 
@@ -309,6 +366,7 @@ export async function runBridge(opts: BridgeOptions): Promise<void> {
     probeLifetime.abort();
     clearInterval(timer);
     rl.close();
+    flowService.close();
     memoryCtrl.close();
     db.close();
   }

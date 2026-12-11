@@ -66,7 +66,7 @@ function readTranscript(file: string, session: NativeSession, cache?: FlowCacheD
         session.finalText = clipText(text);
         session.finalChars = text.length;
       }
-      session.usage = addUsage(session.usage, agyUsage({ usage: planner.usage ?? row.usage }));
+      session.usage = addUsage(session.usage, agyUsage({ usage: planner.usage ?? row.usage ?? row }));
       session.model = str(planner.model ?? row.model) ?? session.model;
       const calls = records(planner.tool_calls ?? planner.toolCalls ?? row.tool_calls ?? row.toolCalls);
       const nameOf = (call: Obj) => str(call.name ?? call.tool_name ?? call.toolName ?? obj(call.function).name);
@@ -98,6 +98,17 @@ function readTranscript(file: string, session: NativeSession, cache?: FlowCacheD
           session.anchors.push(anchor(tool, obj(json(args.Arguments ?? args.ToolArguments ?? args.arguments ?? args.Input)), at, turnId));
         }
       }
+    } else if (type === 'GENERIC') {
+      const text = textOf(row.content ?? row.text);
+      const cid = /"conversationId"\s*:\s*"([0-9a-f-]{36})"/i.exec(text)?.[1];
+      if (cid) {
+        const unlinked = session.spawns.find(item => !item.agentId && Math.abs(at - item.at) <= 120_000);
+        if (unlinked) unlinked.agentId = cid;
+      }
+      const parsed = json(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        session.workspacePaths.push(...pathsOf((parsed as Obj).workspaceUris));
+      }
     }
     steps.push({ index: step, at, turnId, groupTag: workflow });
   }, () => ({ session, steps }));
@@ -118,9 +129,10 @@ export class AgyExtractor {
   constructor(private readonly sources: readonly string[] = ['antigravity', 'antigravity-cli'].map(name => path.join(homedir(), '.gemini', name, 'brain')),
     private readonly cache?: FlowCacheDb) {}
 
-  async extract(): Promise<NativeSession[]> {
+  async extract(since?: number): Promise<NativeSession[]> {
     const byId = new Map<string, Conversation>();
     const pendingLinks: { parent: Conversation; id: string; meta: Obj }[] = [];
+    const cutoff = since !== undefined && since > 0 ? since - 2 * 86_400_000 : 0;
     for (const root of this.sources) {
       for (const dir of await directories(root)) {
         const id = path.basename(dir);
@@ -128,10 +140,15 @@ export class AgyExtractor {
         const full = path.join(system, 'logs', 'transcript_full.jsonl');
         const short = path.join(system, 'logs', 'transcript.jsonl');
         const file = await exists(full) ? full : short;
+        const transcript = await exists(file) ? file : path.join(dir, 'transcript.jsonl');
+        const hasTranscript = await exists(transcript);
+        if (cutoff > 0 && hasTranscript) {
+          const info = await import('node:fs/promises').then(fs => fs.stat(transcript).catch(() => null));
+          if (info && info.mtimeMs < cutoff) continue;
+        }
         const descFiles = await entries(path.join(system, 'subagents'));
         const messageFiles = await entries(path.join(system, 'messages'));
-        if (!descFiles.length && !messageFiles.length && !await exists(file) && !await exists(path.join(dir, 'transcript.jsonl'))) continue;
-        const transcript = await exists(file) ? file : path.join(dir, 'transcript.jsonl');
+        if (!descFiles.length && !messageFiles.length && !hasTranscript) continue;
         const parsed = await readTranscript(transcript, emptySession('agy', id, transcript), this.cache);
         const conversation = { ...parsed, dir };
         const prior = byId.get(id);
@@ -164,11 +181,18 @@ export class AgyExtractor {
       if (child.parentId) continue;
       child.parentId = session.id;
       child.role = str(descriptor.role ?? descriptor.typeName);
-      child.workspacePaths.unshift(...pathsOf(meta.workspaceUris));
+      const uris = pathsOf(meta.workspaceUris);
+      child.workspacePaths.unshift(...uris);
+      if (uris.length && !session.workspacePaths.length) session.workspacePaths.push(...uris);
       child.status = statusOf(obj(meta.state).status ?? obj(meta.state).type ?? meta.state);
+      const roleStr = str(descriptor.role);
+      const stepAt = step?.at || child.startedAt || session.startedAt;
       const spawn = session.spawns.find(item => item.agentId === id)
         ?? session.spawns.find(item => !item.agentId && !used.has(item) && (item.at === step?.at || item.id.startsWith(`step:${stepIndex}:`)))
-        ?? { id, at: step?.at || child.startedAt || session.startedAt, turnId: step?.turnId, groupTag: step?.groupTag };
+        ?? session.spawns
+          .filter(item => !item.agentId && !used.has(item) && (!roleStr || !item.role || item.role === roleStr) && Math.abs(stepAt - item.at) <= 180_000)
+          .sort((a, b) => Math.abs(stepAt - a.at) - Math.abs(stepAt - b.at))[0]
+        ?? { id, at: stepAt, turnId: step?.turnId, groupTag: step?.groupTag };
       if (!session.spawns.includes(spawn)) session.spawns.push(spawn);
       used.add(spawn);
       const delivered = session.messages.filter(message => message.from === id && message.to === session.id)

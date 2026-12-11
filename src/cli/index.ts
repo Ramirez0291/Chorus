@@ -11,6 +11,7 @@ import { ChorusStore } from '../core/store.js';
 import { BOARD_KINDS, ChorusError, VENDORS, type BoardKind, type DispatchMode, type Vendor } from '../core/types.js';
 import { readRunSpec, startDetached, type RunSpec } from '../detach.js';
 import { executeDispatch, runDispatch, scanOrphans, type RunnerDeps } from '../runner.js';
+import { FlowService, type FlowExportFormat } from '../flow/index.js';
 import { runMemoryCliCommand } from './memory-cli.js';
 
 const VERSION = '0.2.0';
@@ -59,6 +60,8 @@ Agent 人格与全局规则
   chorus reset-circuit <task> | approvals | approve <id> | deny <id> | notifications | audit <task> | scan | adapters
   chorus mcp [--agent NAME]                以 stdio 启动统一 MCP 服务（协作 chorus_* + 记忆 memory_*）
   chorus bridge                            桌面应用的数据通道（标准输入输出上的 JSON 行，不开端口）
+  chorus flow [projects] [--project DIR] [--task ID] [--days N] [--export svg|html|mermaid|json]
+                                           聚合项目级跨厂商信息流图（主会话、子代理波次、产出文件与 Git 树）
 
 全局：--home DIR（默认 $CHORUS_HOME 或 ~/.chorus）  --json`;
 
@@ -125,6 +128,9 @@ const OPTIONS = {
   persona: { type: 'string' },
   enabled: { type: 'string' },
   sync: { type: 'boolean' },
+  days: { type: 'string' },
+  export: { type: 'string' },
+  'no-redact': { type: 'boolean' },
 } as const;
 
 type Values = ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositionals: true }>>['values'];
@@ -426,6 +432,55 @@ export async function main(argv: string[]): Promise<number> {
         const expired = store.expireApprovals();
         out(values, { orphans, expired }, () => `孤儿派遣标为 unknown：${orphans.length ? orphans.map((x) => 'd' + x).join(', ') : '无'}；过期审批：${expired}`);
         return 0;
+      }
+      case 'flow': {
+        const flow = new FlowService({ home });
+        try {
+          const days = values.days ? Number(values.days) : 7;
+          if (sub === 'projects') {
+            const list = await flow.listProjects({ days });
+            out(values, list, () =>
+              list.map((p) => `${p.name.padEnd(22)} 会话:${p.sessionCount} 子代理:${p.subagentCount} 派单:${p.dispatchCount} 未合:${p.unmergedBranches}  ${p.repoRoot ?? p.projectId}`).join('\n') || '（没有项目记录）',
+            );
+            return 0;
+          }
+          const repoPath = values.project ?? values.repo ?? (sub && sub !== 'show' ? sub : undefined);
+          if (values.export) {
+            const fmt = values.export as FlowExportFormat;
+            if (!['svg', 'html', 'mermaid', 'json'].includes(fmt)) throw new ChorusError('invalid_input', '--export 只能是 svg / html / mermaid / json');
+            const graph = await flow.getProjectFlow({ repoPath, taskId: values.task, days });
+            const res = await flow.exportFlow({ projectId: graph.project.projectId, format: fmt, days, redact: !values['no-redact'] });
+            out(values, res, () => res.content);
+            return 0;
+          }
+          const graph = await flow.getProjectFlow({ repoPath, taskId: values.task, days });
+          out(values, graph, () => {
+            const s = graph.stats;
+            const lines = [
+              `# Chorus Flow · ${graph.project.name}（${graph.project.repoRoot ?? graph.project.projectId}）`,
+              `泳道: ${graph.lanes.length} · 节点: ${graph.nodes.length} · 连线: ${graph.edges.length}`,
+              `会话: ${s.sessions} · 子代理: ${s.subagents}（最深 ${s.maxSubagentDepth} 层）· DeepSearch/Swarm 波次: ${s.burstWaves}`,
+              `跨厂派遣: ${s.crossVendorDispatches}（诈尸拦截 ${s.staleFenced}）· 人类介入: ${s.humanInterventions} · 记忆共振: ${s.memoryLinks}`,
+              `产出文件: ${s.filesOutput} 代码 + ${s.docArtifacts} 文档 · Git: ${s.commitsMerged}/${s.commitsTotal} 已合入，${s.unmergedBranches} 未合分支`,
+            ];
+            if (graph.waves.length) {
+              lines.push('', '## 并发扇出波次 (Burst Waves)');
+              for (const w of graph.waves) {
+                lines.push(`- [${w.pattern}] ${w.label} · ${w.memberCount} 代理 (成功 ${w.succeededCount} / 失败 ${w.failedCount} / 跨厂 ${w.crossVendorCount}) · 压缩比 ${w.compressionRatio}x`);
+              }
+            }
+            if (graph.gitBranches.length) {
+              lines.push('', '## Git 分支');
+              for (const b of graph.gitBranches.slice(0, 12)) {
+                lines.push(`- ${b.name} (${b.headSha.slice(0, 7)}) ${b.isBase ? '[base]' : b.mergedIntoBase ? '[merged]' : '[unmerged]'}`);
+              }
+            }
+            return lines.join('\n');
+          });
+          return 0;
+        } finally {
+          flow.close();
+        }
       }
       default:
         throw new ChorusError('invalid_input', `未知命令 ${cmd}，用 chorus help 看用法`);

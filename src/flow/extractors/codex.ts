@@ -261,10 +261,16 @@ export class CodexExtractor {
   constructor(private readonly sources: readonly string[] = ['sessions', 'archived_sessions'].map(name => path.join(homedir(), '.codex', name)),
     private readonly cache?: FlowCacheDb) {}
 
-  async extract(): Promise<NativeSession[]> {
+  async extract(since?: number): Promise<NativeSession[]> {
     const sessions = new Map<string, NativeSession>();
+    const cutoff = since !== undefined && since > 0 ? since - 2 * 86_400_000 : 0;
+    const fsPromises = cutoff > 0 ? await import('node:fs/promises') : null;
     for (const source of this.sources) {
       for (const file of await recursiveFiles(source, item => /\.jsonl(?:\.zst)?$/.test(item))) {
+        if (fsPromises) {
+          const info = await fsPromises.stat(file).catch(() => null);
+          if (info && info.mtimeMs < cutoff) continue;
+        }
         const session = await readCodex(file, this.cache);
         if (!session.startedAt && !session.cwd && !session.parentId) continue;
         const prior = sessions.get(session.id);

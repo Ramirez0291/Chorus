@@ -421,6 +421,16 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
         edge('memory_read', id, owner.id, Math.max(memory.at, session.startedAt), 'Memory confirmed_sessions', { confidence: 'strong' });
       }
     }
+    if (!links.length && sameProject && memory.at > 0) {
+      const writer = sessions
+        .filter(s => !s.parentId && s.startedAt <= memory.at && s.lastAt + 60_000 >= memory.at && (!sourceVendor || sourceVendor === s.vendor))
+        .sort((a, b) => Math.abs(memory.at - a.lastAt) - Math.abs(memory.at - b.lastAt))[0];
+      const owner = writer ? ownerOf(writer, memory.at) : undefined;
+      if (owner) {
+        edge('memory_write', owner.id, id, memory.at, 'Same-project memory created during active session', { confidence: 'strong' });
+        output(owner.id).memories.push(id);
+      }
+    }
   }
   for (const dispatch of chorus.dispatches) for (const id of dispatch.softMemoryIds) {
     const memory = memoryIndex.get(id);

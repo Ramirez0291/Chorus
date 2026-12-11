@@ -11,6 +11,20 @@ export interface FlowMemory extends MemoryRecord {
   trustScore: number;
 }
 
+function localDateKey(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function isFutureEffective(effectiveFrom: string | undefined, now: number): boolean {
+  if (!effectiveFrom) return false;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom.trim())) {
+    return effectiveFrom.trim() > localDateKey(now);
+  }
+  const parsed = time(effectiveFrom);
+  return parsed !== undefined && parsed > now;
+}
+
 export class MemoryExtractor {
   constructor(private readonly home: string) {}
 
@@ -23,7 +37,7 @@ export class MemoryExtractor {
         try {
           const zone = root === paths.privateDir ? 'private' : 'work';
           const record = parseMemoryFile(await readFile(file, 'utf8'), { id: path.basename(file, '.md'), zone });
-          if (record.zone !== zone || record.status !== 'active' || (time(record.effective_from) ?? 0) > now) continue;
+          if (record.zone !== zone || record.status !== 'active' || isFutureEffective(record.effective_from, now)) continue;
           records.set(record.id, { ...record, at: time(record.created_at) ?? 0, trustScore: computeTrustScore(record, new Date(now)) });
         } catch { /* Invalid or concurrently replaced records do not enter the graph. */ }
       }
