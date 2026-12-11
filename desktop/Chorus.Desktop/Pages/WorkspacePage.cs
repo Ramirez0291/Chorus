@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Chorus.Desktop.Controls;
 using Chorus.Desktop.Models;
 using Chorus.Desktop.Services;
 using Microsoft.UI.Text;
@@ -5,6 +7,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Shapes;
+using Windows.Storage.Pickers;
+using WinRT.Interop;
 
 namespace Chorus.Desktop.Pages;
 
@@ -13,9 +17,13 @@ namespace Chorus.Desktop.Pages;
 internal sealed class WorkspacePage : PageBase
 {
     private enum SelectionKind { Home, Task, NativeWorkspace, NativeSession }
+    private enum ProjectViewMode { Overview, Flow }
 
     private SelectionKind _selKind = SelectionKind.Home;
+    private ProjectViewMode _viewMode = ProjectViewMode.Overview;
     private string? _selId;
+    private string? _explicitFlowPath;
+    private int _flowDays = 7;
     private string _taskFilter = "open";
     private string _search = "";
     private bool _inspectorVisible = true;
@@ -29,8 +37,18 @@ internal sealed class WorkspacePage : PageBase
     private ModelRoutes? _routes;
     private TaskDetailView? _selectedTaskDetail;
     private List<MemoryItemView> _selectedTaskMemories = new();
+    private FlowGraphHost? _flowControl;
+    private JsonElement? _lastFlowGraph;
+    private string? _flowProjectId;
+    private string? _flowProjectName;
+    private string? _flowQueryKey;
+    private string? _flowError;
+    private bool _flowLoading;
+    private string? _selectedFlowNodeId;
+    private FlowNodeDetail? _selectedFlowDetail;
+    private readonly Dictionary<string, (string Label, string Kind)> _flowNodeIndex = new();
     private readonly Dictionary<(string Home, SelectionKind Kind, string Id), Draft> _drafts = new();
-    private (string Home, SelectionKind Kind, string? Id) _renderedSelection;
+    private (string Home, SelectionKind Kind, string? Id, ProjectViewMode Mode) _renderedSelection;
     private TextBox? _composerInput;
     private TextBox? _contractInput;
 
@@ -52,6 +70,13 @@ internal sealed class WorkspacePage : PageBase
     private readonly ColumnDefinition _inspectorCol = new() { Width = new GridLength(276) };
     private readonly Border _inspectorBorder;
     private readonly StackPanel _sidebarList = new() { Spacing = 2 };
+    private readonly Border _centerHeaderHost = new()
+    {
+        Padding = new Thickness(18, 10, 18, 8),
+        Visibility = Visibility.Collapsed,
+    };
+    private readonly ScrollViewer _centerScroll;
+    private readonly Grid _flowHost = new() { Visibility = Visibility.Collapsed };
     private readonly StackPanel _centerBody = new() { Spacing = 10 };
     private readonly StackPanel _inspectorBody = new() { Spacing = 8 };
     private readonly Border _composerHost = new()
@@ -118,12 +143,16 @@ internal sealed class WorkspacePage : PageBase
         };
         _shell.Children.Add(leftBorder);
 
-        // ---- 中间主工作区 ----
+        // ---- 中间主工作区（3 行：固定页头 + 可切换的内容/信息流画布 + 底部派活台） ----
         var centerGrid = new Grid();
+        centerGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         centerGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         centerGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var centerScroll = new ScrollViewer
+        _centerHeaderHost.BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SurfaceBorderBrush"];
+        centerGrid.Children.Add(_centerHeaderHost);
+
+        _centerScroll = new ScrollViewer
         {
             Content = new Border { Padding = new Thickness(18, 12, 18, 16), Child = _centerBody },
             HorizontalScrollMode = ScrollMode.Disabled,
@@ -131,11 +160,15 @@ internal sealed class WorkspacePage : PageBase
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
-        centerGrid.Children.Add(centerScroll);
+        var stageHost = new Grid();
+        stageHost.Children.Add(_centerScroll);
+        stageHost.Children.Add(_flowHost);
+        Grid.SetRow(stageHost, 1);
+        centerGrid.Children.Add(stageHost);
 
         _composerHost.Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["ComposerSurfaceBrush"];
         _composerHost.BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SurfaceBorderBrush"];
-        Grid.SetRow(_composerHost, 1);
+        Grid.SetRow(_composerHost, 2);
         centerGrid.Children.Add(_composerHost);
 
         Grid.SetColumn(centerGrid, 1);
@@ -171,8 +204,46 @@ internal sealed class WorkspacePage : PageBase
         {
             ApplyResponsiveLayout(ActualWidth);
             _nativeTimer.Start();
+            if (_viewMode == ProjectViewMode.Flow) _flowControl?.Resume();
         };
-        Unloaded += (_, _) => _nativeTimer.Stop();
+        Unloaded += (_, _) =>
+        {
+            _nativeTimer.Stop();
+            _ = _flowControl?.SuspendAsync();
+        };
+    }
+
+    public void OnWindowVisibilityChanged(bool visible)
+    {
+        if (!visible)
+        {
+            _ = _flowControl?.SuspendAsync();
+            return;
+        }
+        if (_viewMode == ProjectViewMode.Flow)
+        {
+            _flowControl?.Resume();
+            _ = RefreshFlowAsync(force: false);
+        }
+    }
+
+    public void DisposeFlowHost() => _flowControl?.DisposeHost();
+
+    public Task<bool> CaptureFlowPngAsync(string filePath) =>
+        _flowControl?.CapturePreviewPngAsync(filePath) ?? Task.FromResult(false);
+
+    public void OpenProjectFlow(string? repoPathOrProjectId, bool openFlow = true)
+    {
+        _explicitFlowPath = repoPathOrProjectId;
+        if (!string.IsNullOrWhiteSpace(repoPathOrProjectId))
+        {
+            _selKind = SelectionKind.NativeWorkspace;
+            _selId = repoPathOrProjectId;
+        }
+        _viewMode = openFlow ? ProjectViewMode.Flow : ProjectViewMode.Overview;
+        _selectedFlowNodeId = null;
+        _selectedFlowDetail = null;
+        _ = Refresh(force: true);
     }
 
     private void ApplyResponsiveLayout(double width)
@@ -251,10 +322,15 @@ internal sealed class WorkspacePage : PageBase
         }
 
         var overview = new { _overview.Home, _overview.Attention, _overview.Running, _overview.Recent };
-        if (Unchanged(new { _selKind, _selId, _taskFilter, overview, _tasks, _native, _routes, _selectedTaskDetail, _selectedTaskMemories })) return;
+        var effectiveMode = CanShowFlow() ? _viewMode : ProjectViewMode.Overview;
+        if (Unchanged(new { _selKind, _selId, effectiveMode, _flowDays, _taskFilter, overview, _tasks, _native, _routes, _selectedTaskDetail, _selectedTaskMemories }))
+        {
+            if (effectiveMode == ProjectViewMode.Flow) _ = RefreshFlowAsync(force: false);
+            return;
+        }
 
         // 实际数据变化也会重画。若仍在原来的表单里，恢复输入焦点和选区。
-        var selection = (_overview.Home, _selKind, _selId);
+        var selection = (_overview.Home, _selKind, _selId, effectiveMode);
         var focused = selection == _renderedSelection && XamlRoot is { } root
             ? FocusManager.GetFocusedElement(root) as TextBox
             : null;
@@ -270,6 +346,7 @@ internal sealed class WorkspacePage : PageBase
         RenderSidebar();
         RenderCenter();
         RenderInspector();
+        if (effectiveMode == ProjectViewMode.Flow) _ = RefreshFlowAsync(force: true);
         var editor = restoreComposer ? _composerInput : restoreContract ? _contractInput : null;
         if (editor?.Focus(FocusState.Programmatic) == true)
         {
@@ -415,15 +492,57 @@ internal sealed class WorkspacePage : PageBase
 
     private void Select(SelectionKind kind, string? id)
     {
+        var changedProject = _selKind != kind || !string.Equals(_selId, id, StringComparison.OrdinalIgnoreCase);
         _selKind = kind;
         _selId = id;
+        _explicitFlowPath = null;
+        if (kind == SelectionKind.Home) _viewMode = ProjectViewMode.Overview;
+        if (changedProject)
+        {
+            _selectedFlowNodeId = null;
+            _selectedFlowDetail = null;
+        }
         _ = Refresh(force: true);
+    }
+
+    private bool CanShowFlow() => _selKind is SelectionKind.NativeWorkspace or SelectionKind.Task or SelectionKind.NativeSession;
+
+    private void SetProjectViewMode(ProjectViewMode mode)
+    {
+        if (!CanShowFlow()) mode = ProjectViewMode.Overview;
+        if (_viewMode == mode) return;
+        _viewMode = mode;
+        if (mode == ProjectViewMode.Overview)
+        {
+            _ = _flowControl?.SuspendAsync();
+        }
+        RenderCenter();
+        RenderInspector();
+        if (mode == ProjectViewMode.Flow) _ = RefreshFlowAsync(force: true);
     }
 
     // ==================== 中间主工作区 ====================
 
     private void RenderCenter()
     {
+        var inFlow = CanShowFlow() && _viewMode == ProjectViewMode.Flow;
+        _centerScroll.Visibility = inFlow ? Visibility.Collapsed : Visibility.Visible;
+        _centerScroll.IsTabStop = !inFlow;
+        _flowHost.Visibility = inFlow ? Visibility.Visible : Visibility.Collapsed;
+
+        if (inFlow)
+        {
+            _composerHost.Child = null;
+            _composerHost.Visibility = Visibility.Collapsed;
+            RenderFlowStageHeader();
+            EnsureFlowHostMounted();
+            return;
+        }
+
+        _centerHeaderHost.Child = null;
+        _centerHeaderHost.Visibility = Visibility.Collapsed;
+        _centerHeaderHost.BorderThickness = new Thickness(0);
+
         _centerBody.Children.Clear();
         _composerHost.Child = null;
         _composerHost.Visibility = Visibility.Collapsed;
@@ -442,6 +561,247 @@ internal sealed class WorkspacePage : PageBase
             default:
                 RenderHomeStage();
                 break;
+        }
+    }
+
+    private FrameworkElement BuildProjectModeToggle()
+    {
+        var ovBtn = new Button
+        {
+            Content = Ui.H(5, Ui.Icon("\uE8FD", null, 12), new TextBlock { Text = "概览", FontSize = 12 }),
+            Style = Ui.S(_viewMode == ProjectViewMode.Overview ? "TabButtonSelectedStyle" : "TabButtonStyle"),
+            Padding = new Thickness(10, 4, 10, 4),
+        };
+        ovBtn.Click += (_, _) => SetProjectViewMode(ProjectViewMode.Overview);
+
+        var flowBtn = new Button
+        {
+            Content = Ui.H(5, Ui.Icon("\uE9D9", null, 12), new TextBlock { Text = "信息流图", FontSize = 12 }),
+            Style = Ui.S(_viewMode == ProjectViewMode.Flow ? "TabButtonSelectedStyle" : "TabButtonStyle"),
+            Padding = new Thickness(10, 4, 10, 4),
+        };
+        flowBtn.Click += (_, _) => SetProjectViewMode(ProjectViewMode.Flow);
+        ToolTipService.SetToolTip(flowBtn, "查看该项目的跨厂商会话交织、子代理扇出汇流、产出文件与 Git 合并树");
+
+        return new Border
+        {
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(2),
+            BorderThickness = new Thickness(1),
+            BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SurfaceBorderBrush"],
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["StatusBarSurfaceBrush"],
+            Child = Ui.H(2, ovBtn, flowBtn),
+        };
+    }
+
+    private void RenderFlowStageHeader()
+    {
+        var (title, subtitle) = CurrentFlowHeaderText();
+        var daysPicker = new ComboBox { FontSize = 12, MinWidth = 88 };
+        foreach (var (lbl, d) in new[] { ("24 小时", 1), ("7 天", 7), ("30 天", 30) })
+        {
+            var item = new ComboBoxItem { Content = lbl, Tag = d };
+            daysPicker.Items.Add(item);
+            if (d == _flowDays) daysPicker.SelectedItem = item;
+        }
+        daysPicker.SelectionChanged += (_, _) =>
+        {
+            if (daysPicker.SelectedItem is ComboBoxItem ci && ci.Tag is int d && d != _flowDays)
+            {
+                _flowDays = d;
+                _ = RefreshFlowAsync(force: true);
+            }
+        };
+
+        var refreshBtn = new Button
+        {
+            Content = Ui.Icon("\uE72C", null, 13),
+            Style = Ui.S("ToolButtonStyle"),
+            Padding = new Thickness(7, 5, 7, 5),
+        };
+        ToolTipService.SetToolTip(refreshBtn, "重新扫描项目日志与 Git 树");
+        refreshBtn.Click += (_, _) => _ = RefreshFlowAsync(force: true);
+
+        var left = Ui.H(10,
+            BuildProjectModeToggle(),
+            Ui.V(1,
+                Ui.Text(title, "BodyStrongTextBlockStyle", wrap: false),
+                Ui.Text(subtitle, "CaptionTertiary", wrap: false)));
+        var right = Ui.H(6, daysPicker, refreshBtn, InspectorToggleButton());
+
+        _centerHeaderHost.Child = Ui.Split(left, right, 10);
+        _centerHeaderHost.BorderThickness = new Thickness(0, 0, 0, 1);
+        _centerHeaderHost.Visibility = Visibility.Visible;
+    }
+
+    private (string Title, string Subtitle) CurrentFlowHeaderText()
+    {
+        if (_selKind == SelectionKind.Task && _selectedTaskDetail is { } t)
+            return (t.Title, Ui.Meta(t.TaskId, t.RepoPath ?? "无仓库路径"));
+        if (_selKind == SelectionKind.NativeSession)
+        {
+            var s = (_native?.Sessions ?? []).FirstOrDefault(x => x.Id == _selId);
+            if (s is not null) return (s.Workspace ?? s.Title ?? "项目信息流", Ui.Meta($"聚焦会话 {Fmt.VendorShort(s.Vendor)}", s.Cwd));
+        }
+        var wsName = _flowProjectName ?? (_selId is not null ? System.IO.Path.GetFileName(_selId.TrimEnd('\\', '/')) : "项目信息流");
+        return (string.IsNullOrWhiteSpace(wsName) ? "项目信息流" : wsName, _selId ?? _explicitFlowPath ?? "");
+    }
+
+    private void EnsureFlowHostMounted()
+    {
+        if (_flowControl is null)
+        {
+            _flowControl = new FlowGraphHost();
+            _flowControl.NodeSelected += nodeId =>
+            {
+                _selectedFlowNodeId = nodeId;
+                _ = LoadFlowNodeDetailAsync(nodeId);
+            };
+            _flowControl.NodeOpenRequested += HandleFlowNodeOpen;
+            _flowControl.RefreshRequested += () => _ = RefreshFlowAsync(force: true);
+            _flowControl.ExportRequested += fmt => _ = ExportFlowAsync(fmt);
+            _flowHost.Children.Clear();
+            _flowHost.Children.Add(_flowControl);
+        }
+        _ = _flowControl.EnsureInitializedAsync();
+        if (_lastFlowGraph is { } cached) _flowControl.PushGraphElement(cached);
+    }
+
+    private object BuildFlowParams()
+    {
+        if (_selKind == SelectionKind.Task && _selectedTaskDetail is { } t)
+            return new { taskId = t.TaskId, repoPath = t.RepoPath, days = _flowDays };
+        if (_selKind == SelectionKind.NativeSession)
+        {
+            var s = (_native?.Sessions ?? []).FirstOrDefault(x => x.Id == _selId);
+            return new { sessionId = s?.Id ?? _selId, repoPath = s?.Cwd, days = _flowDays };
+        }
+        var key = _explicitFlowPath ?? _selId;
+        var sessions = (_native?.Sessions ?? []).Where(s => string.Equals(WorkspaceKey(s), key, StringComparison.OrdinalIgnoreCase)).ToList();
+        var cwd = sessions.Select(s => s.Cwd).FirstOrDefault(c => !string.IsNullOrEmpty(c)) ?? key;
+        return new { repoPath = cwd, projectId = key, days = _flowDays };
+    }
+
+    private async Task RefreshFlowAsync(bool force)
+    {
+        if (!CanShowFlow() || _viewMode != ProjectViewMode.Flow) return;
+        if (_flowLoading && !force) return;
+        var queryKey = $"{_selKind}:{_selId}:{_explicitFlowPath}:{_flowDays}";
+        if (!force && queryKey == _flowQueryKey && _lastFlowGraph is not null) return;
+
+        _flowLoading = true;
+        _flowError = null;
+        try
+        {
+            EnsureFlowHostMounted();
+            var graph = await Svc.Call<JsonElement>("projectFlow", BuildFlowParams());
+            if (_viewMode != ProjectViewMode.Flow) return;
+
+            _lastFlowGraph = graph;
+            _flowQueryKey = queryKey;
+            IndexFlowNodes(graph);
+            _flowControl?.PushGraphElement(graph);
+            RenderFlowStageHeader();
+            if (!string.IsNullOrEmpty(_selectedFlowNodeId) && _flowNodeIndex.ContainsKey(_selectedFlowNodeId))
+                await LoadFlowNodeDetailAsync(_selectedFlowNodeId);
+            else
+                RenderInspector();
+        }
+        catch (Exception ex)
+        {
+            _flowError = ex.Message;
+            RenderInspector();
+        }
+        finally
+        {
+            _flowLoading = false;
+        }
+    }
+
+    private void IndexFlowNodes(JsonElement graph)
+    {
+        _flowNodeIndex.Clear();
+        if (graph.TryGetProperty("project", out var proj) && proj.ValueKind == JsonValueKind.Object)
+        {
+            _flowProjectId = proj.TryGetProperty("projectId", out var pid) ? pid.GetString() : _flowProjectId;
+            _flowProjectName = proj.TryGetProperty("name", out var pname) ? pname.GetString() : _flowProjectName;
+        }
+        if (graph.TryGetProperty("nodes", out var nodes) && nodes.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var n in nodes.EnumerateArray())
+            {
+                var id = n.TryGetProperty("id", out var idP) ? idP.GetString() : null;
+                if (string.IsNullOrEmpty(id)) continue;
+                var label = n.TryGetProperty("label", out var lP) ? lP.GetString() ?? id : id;
+                var kind = n.TryGetProperty("kind", out var kP) ? kP.GetString() ?? "" : "";
+                _flowNodeIndex[id] = (label, kind);
+            }
+        }
+    }
+
+    private async Task LoadFlowNodeDetailAsync(string? nodeId)
+    {
+        if (string.IsNullOrEmpty(nodeId) || string.IsNullOrEmpty(_flowProjectId))
+        {
+            _selectedFlowDetail = null;
+            RenderInspector();
+            return;
+        }
+        try
+        {
+            var detail = await Svc.Call<FlowNodeDetail>("flowNodeDetail", new { projectId = _flowProjectId, nodeId, days = _flowDays });
+            if (_selectedFlowNodeId != nodeId) return;
+            _selectedFlowDetail = detail;
+            if (!_inspectorVisible)
+            {
+                _inspectorVisible = true;
+                UpdateInspectorVisibility();
+            }
+            RenderInspector();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("读取信息流节点详情失败", ex);
+        }
+    }
+
+    private void HandleFlowNodeOpen(string nodeId)
+    {
+        if (_selectedFlowDetail?.Node.Id == nodeId)
+        {
+            var n = _selectedFlowDetail.Node;
+            if (n.DispatchId is long did) { Parts.OpenDispatch(did); return; }
+            if (!string.IsNullOrEmpty(n.FilePath))
+            {
+                var dir = System.IO.Path.GetDirectoryName(n.FilePath);
+                if (!string.IsNullOrEmpty(dir)) Terminal.OpenFolder(dir);
+                return;
+            }
+            if (!string.IsNullOrEmpty(n.MemoryId)) { App.Instance.Window?.GoTo("memory"); return; }
+        }
+        _selectedFlowNodeId = nodeId;
+        _ = LoadFlowNodeDetailAsync(nodeId);
+    }
+
+    private async Task ExportFlowAsync(string format)
+    {
+        if (string.IsNullOrEmpty(_flowProjectId) || App.Instance.Window is null) return;
+        try
+        {
+            var exported = await Svc.Call<FlowExportResult>("exportFlow", new { projectId = _flowProjectId, format, days = _flowDays, redact = true });
+            var picker = new FileSavePicker { SuggestedFileName = System.IO.Path.GetFileNameWithoutExtension(exported.SuggestedName) };
+            var ext = format switch { "html" => ".html", "mermaid" => ".mmd", "json" => ".json", _ => ".svg" };
+            picker.FileTypeChoices.Add(format.ToUpperInvariant(), [ext]);
+            InitializeWithWindow.Initialize(picker, App.Instance.Window.Hwnd);
+            var file = await picker.PickSaveFileAsync();
+            if (file is null) return;
+            await File.WriteAllTextAsync(file.Path, exported.Content);
+            var redactNote = exported.RedactedSecrets > 0 ? $"（已自动脱敏 {exported.RedactedSecrets} 处疑似密钥）" : "（已过 SecretGuard 脱敏扫描）";
+            App.Instance.ShowMessage("导出信息流图完成", $"已保存到：\n{file.Path}\n{redactNote}");
+        }
+        catch (Exception ex)
+        {
+            App.Instance.ShowMessage("导出失败", ex.Message);
         }
     }
 
@@ -534,7 +894,7 @@ internal sealed class WorkspacePage : PageBase
                 t.CircuitOpen ? Ui.Badge("已熔断", Tone.Critical) : null),
             Ui.Caption(Ui.Meta(t.TaskId, $"协调者 {t.Coordinator}", t.RepoPath)));
 
-        var actions = Ui.H(6);
+        var actions = Ui.H(6, BuildProjectModeToggle());
         if (!string.IsNullOrEmpty(t.RepoPath))
         {
             var openDir = new Button { Content = "打开目录", Padding = new Thickness(8, 4, 8, 4) };
@@ -621,7 +981,7 @@ internal sealed class WorkspacePage : PageBase
         };
         promoteBtn.Click += async (_, _) => await OpenNewTaskDialogAsync(defaultTitle: $"{wsName} 跨端协作", defaultRepo: cwd);
 
-        var actions = Ui.H(6, promoteBtn);
+        var actions = Ui.H(6, BuildProjectModeToggle(), promoteBtn);
         if (!string.IsNullOrEmpty(cwd))
         {
             var openBtn = new Button { Content = "打开目录" };
@@ -672,7 +1032,7 @@ internal sealed class WorkspacePage : PageBase
             defaultGoal: s.Title ?? "",
             defaultRepo: s.Cwd);
 
-        var actions = Ui.H(6, promoteBtn);
+        var actions = Ui.H(6, BuildProjectModeToggle(), promoteBtn);
         if (!string.IsNullOrEmpty(s.Cwd))
         {
             var openBtn = new Button { Content = "打开目录" };
@@ -932,9 +1292,246 @@ internal sealed class WorkspacePage : PageBase
 
     // ==================== 右侧上下文检查器 ====================
 
+    private void RenderFlowInspector()
+    {
+        if (!string.IsNullOrEmpty(_flowError))
+        {
+            _inspectorBody.Children.Add(Ui.SectionHeader("信息流状态", "出错"));
+            _inspectorBody.Children.Add(Ui.Card(Ui.Text(_flowError!, "CaptionSecondary", wrap: true), new Thickness(12, 10, 12, 10)));
+            return;
+        }
+
+        if (_selectedFlowDetail is { } d)
+        {
+            var n = d.Node;
+            var clearBtn = new HyperlinkButton { Content = "返回总览", Padding = new Thickness(4, 0, 4, 0), FontSize = 12 };
+            clearBtn.Click += (_, _) =>
+            {
+                _selectedFlowNodeId = null;
+                _selectedFlowDetail = null;
+                _flowControl?.SelectNode(null);
+                RenderInspector();
+            };
+            _inspectorBody.Children.Add(Ui.SectionHeader(FlowNodeKindLabel(n.Kind), null, clearBtn));
+
+            var badges = Ui.H(6);
+            if (!string.IsNullOrEmpty(n.Vendor)) badges.Children.Add(Ui.VendorPill(n.Vendor!));
+            badges.Children.Add(Ui.Badge(FlowStatusLabel(n.Status), FlowStatusTone(n.Status)));
+            if (n.IsMerge == true) badges.Children.Add(Ui.Badge("Merge", Tone.Success));
+            if (n.StaleRejections is > 0) badges.Children.Add(Ui.Badge($"诈尸被拦 ×{n.StaleRejections}", Tone.Critical));
+
+            var titleCard = Ui.V(5, badges, Ui.Strong(n.Label, wrap: true));
+            if (!string.IsNullOrWhiteSpace(n.Subtitle))
+                titleCard.Children.Add(Ui.Text(n.Subtitle!, "CaptionSecondary", select: true));
+            _inspectorBody.Children.Add(Ui.Card(titleCard, new Thickness(12, 10, 12, 10)));
+
+            // 核心属性（含三时刻 tSpawn -> tFinish -> tAbsorb）
+            var facts = new List<(string, string)>();
+            if (n.At > 0) facts.Add(("开始/发生", FormatLocalMs(n.At)));
+            if (n.EndAt is long endMs && endMs > 0) facts.Add(("完成时刻", FormatLocalMs(endMs)));
+            if (n.AbsorbAt is long absMs && absMs > 0)
+            {
+                var waitMs = n.EndAt is long f && absMs > f ? absMs - f : 0;
+                facts.Add(("主代理吸收", waitMs >= 1000 ? $"{FormatLocalMs(absMs)}（等待 {Fmt.Duration(waitMs)}）" : FormatLocalMs(absMs)));
+            }
+            if (n.DurationMs is long dur && dur > 0) facts.Add(("耗时", Fmt.Duration(dur)));
+            if (!string.IsNullOrEmpty(n.Model)) facts.Add(("模型", Ui.Meta(n.Model, n.Effort)));
+            if (!string.IsNullOrEmpty(n.Role)) facts.Add(("角色", n.Role!));
+            if (n.Tokens is long tok && tok > 0)
+            {
+                var tokDesc = n.InputTokens is long inp && n.OutputTokens is long outp
+                    ? $"{Fmt.Tokens(tok)}（入 {Fmt.Tokens(inp)} · 缓存 {Fmt.Tokens(n.CachedInputTokens ?? 0)} · 出 {Fmt.Tokens(outp)}）"
+                    : Fmt.Tokens(tok);
+                facts.Add(("Token", tokDesc));
+            }
+            if (n.ReturnChars is long rc && rc > 0) facts.Add(("回传体量", $"{rc:N0} 字符"));
+            if (!string.IsNullOrEmpty(n.Branch)) facts.Add(("分支", n.Branch!));
+            if (!string.IsNullOrEmpty(n.ShortSha)) facts.Add(("Commit", n.ShortSha!));
+            if (!string.IsNullOrEmpty(n.RelPath)) facts.Add(("文件路径", n.RelPath!));
+            if (n.Insertions is > 0 || n.Deletions is > 0) facts.Add(("代码行数", $"+{n.Insertions ?? 0} / -{n.Deletions ?? 0}"));
+            if (!string.IsNullOrEmpty(n.DecidedVia)) facts.Add(("裁决通道", n.DecidedVia!));
+            if (facts.Count > 0)
+                _inspectorBody.Children.Add(Ui.Group(Ui.Row(Ui.KeyValues(facts, 78))));
+
+            // DeepSearch / Swarm 波次摘要
+            if (d.Wave is { } w)
+            {
+                _inspectorBody.Children.Add(Ui.SectionHeader("波次汇流统计", $"{w.MemberCount} 代理"));
+                var wFacts = new List<(string, string)>
+                {
+                    ("模式", FlowWavePatternLabel(w.Pattern)),
+                    ("压缩比", $"{w.CompressionRatio:0.##}x"),
+                    ("成功 / 失败", $"{w.SucceededCount} 成功 · {w.FailedCount} 失败" + (w.CrossVendorCount > 0 ? $" · {w.CrossVendorCount} 跨厂" : "")),
+                    ("总消耗 / 回传", $"{Fmt.Tokens(w.TotalTokens)} tok → {w.TotalReturnChars:N0} 字"),
+                };
+                _inspectorBody.Children.Add(Ui.Group(Ui.Row(Ui.KeyValues(wFacts, 78))));
+            }
+
+            // 门禁结果
+            if (d.Gates.Count > 0)
+            {
+                _inspectorBody.Children.Add(Ui.SectionHeader("确定性门禁", $"{d.Gates.Count(g => g.Passed)}/{d.Gates.Count}"));
+                _inspectorBody.Children.Add(Ui.Group(d.Gates.Select(g => Ui.Row(Ui.V(3,
+                    Ui.Split(Ui.Strong(g.Command, wrap: false), Ui.Badge(g.Passed ? "通过" : "拦截", g.Passed ? Tone.Success : Tone.Critical)),
+                    g.Output is { Length: > 0 } ? Ui.Mono(Fmt.FirstLine(g.Output, 180)) : null)))));
+            }
+
+            // 结论/全文片段
+            var textBody = !string.IsNullOrWhiteSpace(d.FullText) ? d.FullText : n.Summary;
+            if (!string.IsNullOrWhiteSpace(textBody))
+            {
+                _inspectorBody.Children.Add(Ui.SectionHeader("摘要 / 回报", d.FullTextTruncated ? "已截断" : null));
+                _inspectorBody.Children.Add(Ui.Card(Ui.Text(textBody!, "CaptionSecondary", select: true, maxLines: 14), new Thickness(12, 8, 12, 8)));
+            }
+
+            // Diff stat
+            if (!string.IsNullOrWhiteSpace(d.DiffStat))
+            {
+                _inspectorBody.Children.Add(Ui.SectionHeader("改动统计", null));
+                _inspectorBody.Children.Add(Ui.Card(Ui.Mono(d.DiffStat!), new Thickness(10, 8, 10, 8)));
+            }
+
+            // 双向血缘快速跳转（上游 / 下游）
+            if (d.UpstreamIds.Count > 0)
+                AddFlowLineageSection("溯源上游", d.UpstreamIds);
+            if (d.DownstreamIds.Count > 0)
+                AddFlowLineageSection("影响下游", d.DownstreamIds);
+
+            // 快捷操作（严守只读与终端确认底线）
+            var actionRows = new List<UIElement>();
+            if (n.DispatchId is long did)
+            {
+                var openD = new Button { Content = $"查看派遣 d{did} 完整现场 ↗", HorizontalAlignment = HorizontalAlignment.Stretch };
+                openD.Click += (_, _) => Parts.OpenDispatch(did);
+                actionRows.Add(openD);
+            }
+            if (n.Kind == "human_approval" && n.Status == "pending" && !string.IsNullOrEmpty(n.ApprovalId))
+            {
+                var btnRow = Ui.H(6);
+                foreach (var b in Parts.DecisionButtons(n.ApprovalId!)) btnRow.Children.Add(b);
+                actionRows.Add(btnRow);
+            }
+            if (d.Actions.Count > 0)
+                actionRows.Add(Ui.CommandsButton("终端命令（复制执行）", d.Actions));
+            if (actionRows.Count > 0)
+            {
+                _inspectorBody.Children.Add(Ui.SectionHeader("安全操作", "不代批不越权"));
+                _inspectorBody.Children.Add(Ui.V(6, actionRows.ToArray()));
+            }
+            return;
+        }
+
+        // 未选中节点时：展示当前项目的信息流统计与交互速查
+        _inspectorBody.Children.Add(Ui.SectionHeader("项目信息流总览", _flowLoading ? "扫描中…" : $"近 {_flowDays} 天"));
+        if (_lastFlowGraph is { } g && g.TryGetProperty("stats", out var st) && st.ValueKind == JsonValueKind.Object)
+        {
+            long StatInt(string k) => st.TryGetProperty(k, out var p) && p.ValueKind == JsonValueKind.Number ? p.GetInt64() : 0;
+            var rows = new List<(string, string)>
+            {
+                ("会话 / 子代理", $"{StatInt("sessions")} 主会话 · {StatInt("subagents")} 子代理（最深 {StatInt("maxSubagentDepth")} 层）"),
+                ("DeepSearch 波次", $"{StatInt("burstWaves")} 组并发扇出簇"),
+                ("跨厂商派遣", $"{StatInt("crossVendorDispatches")} 次" + (StatInt("staleFenced") > 0 ? $" · {StatInt("staleFenced")} 次诈尸被拦" : "")),
+                ("人类介入", $"{StatInt("humanInterventions")} 次（审批 {StatInt("approvalsTotal")}）"),
+                ("记忆共振", $"{StatInt("memoryLinks")} 条跨会话关联"),
+                ("产出文件", $"{StatInt("filesOutput")} 代码文件 · {StatInt("docArtifacts")} 报告/文档"),
+                ("Git 汇入", $"{StatInt("commitsMerged")}/{StatInt("commitsTotal")} 已合入主干 · {StatInt("unmergedBranches")} 未合并分支"),
+                ("累计 Token", Fmt.Tokens(StatInt("totalTokens"))),
+            };
+            _inspectorBody.Children.Add(Ui.Group(Ui.Row(Ui.KeyValues(rows, 92))));
+        }
+        else
+        {
+            _inspectorBody.Children.Add(Ui.Card(Ui.Caption(_flowLoading ? "正在聚合多厂商日志与 Git 提交树…" : "点选左侧画布上的任意节点查看完整血缘与证据。"), new Thickness(12, 10, 12, 10)));
+        }
+
+        _inspectorBody.Children.Add(Ui.SectionHeader("画布交互速查", null));
+        _inspectorBody.Children.Add(Ui.Card(Ui.V(4,
+            Ui.Caption("• 滚轮缩放 / 左键拖拽平移，按 F 适配全图"),
+            Ui.Caption("• 双击主会话轨或放大即可展开子代理三时刻条"),
+            Ui.Caption("• 点击 ⚡ 波次流束打开 DeepSearch 汇流漏斗"),
+            Ui.Caption("• 点任意文件/Commit 反向追根，点顶部人类节点正向看涟漪"),
+            Ui.Caption("• 数字键 1–4 切换四维透镜，Space 播放时间机回放")), new Thickness(12, 10, 12, 10)));
+    }
+
+    private void AddFlowLineageSection(string title, List<string> ids)
+    {
+        _inspectorBody.Children.Add(Ui.SectionHeader(title, $"{ids.Count} 个节点"));
+        var items = ids.Take(8).Select(id =>
+        {
+            var (lbl, kind) = _flowNodeIndex.TryGetValue(id, out var info) ? info : (id, "");
+            return Ui.Row(Ui.Split(
+                Ui.V(1, Ui.Text(Fmt.FirstLine(lbl, 46), "CaptionTextBlockStyle", wrap: false), Ui.Text(FlowNodeKindLabel(kind), "CaptionTertiary", wrap: false)),
+                Ui.Chevron()), () =>
+            {
+                _selectedFlowNodeId = id;
+                _flowControl?.FocusNode(id);
+                _flowControl?.SelectNode(id);
+                _ = LoadFlowNodeDetailAsync(id);
+            });
+        });
+        _inspectorBody.Children.Add(Ui.Group(items));
+    }
+
+    private static string FormatLocalMs(long ms) =>
+        DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString("MM-dd HH:mm:ss");
+
+    private static string FlowNodeKindLabel(string kind) => kind switch
+    {
+        "human_turn" => "人类指令 / 介入",
+        "human_approval" => "人类审批裁决",
+        "human_contract" => "人类硬约束",
+        "human_git_action" => "人工 Git 操作",
+        "session_turn" => "主会话回合",
+        "subagent" => "子代理",
+        "burst_wave" => "并发扇出波次簇",
+        "chorus_dispatch" => "Chorus 跨厂派遣",
+        "board_entry" => "布告板条目",
+        "memory_item" => "本地共享记忆",
+        "artifact" => "产出文件 / 文档",
+        "git_commit" => "Git 提交",
+        _ => string.IsNullOrEmpty(kind) ? "节点" : kind,
+    };
+
+    private static string FlowWavePatternLabel(string pattern) => pattern switch
+    {
+        "deepsearch" => "DeepSearch 深度调研波次",
+        "swarm" => "Swarm 协同军团波次",
+        "cross_vendor_fanout" => "跨厂商混合并行波次",
+        _ => "并行子代理波次",
+    };
+
+    private static string FlowStatusLabel(string status) => status switch
+    {
+        "ok" => "完成",
+        "running" => "运行中",
+        "waiting" => "等待中",
+        "failed" => "失败",
+        "abandoned" => "已放弃",
+        "fenced" => "围栏拦截",
+        "pending" => "待处理",
+        "unmerged" => "待合并",
+        "uncommitted" => "未提交",
+        _ => status,
+    };
+
+    private static Tone FlowStatusTone(string status) => status switch
+    {
+        "ok" => Tone.Success,
+        "running" => Tone.Accent,
+        "waiting" or "pending" or "unmerged" or "uncommitted" => Tone.Caution,
+        "failed" or "fenced" => Tone.Critical,
+        _ => Tone.Neutral,
+    };
+
     private void RenderInspector()
     {
         _inspectorBody.Children.Clear();
+
+        if (CanShowFlow() && _viewMode == ProjectViewMode.Flow)
+        {
+            RenderFlowInspector();
+            return;
+        }
 
         if (_selKind == SelectionKind.Task && _selectedTaskDetail is { } t)
         {

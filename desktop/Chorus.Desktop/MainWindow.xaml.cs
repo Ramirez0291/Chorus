@@ -125,6 +125,16 @@ public sealed partial class MainWindow : Window
         };
 
         AppWindow.Closing += (_, args) => App.Instance.OnWindowClosing(args);
+        AppWindow.Changed += (_, args) =>
+        {
+            if (args.DidVisibilityChange && _roots.TryGetValue("workspace", out var page) && page is WorkspacePage wp)
+                wp.OnWindowVisibilityChanged(AppWindow.IsVisible);
+        };
+        Closed += (_, _) =>
+        {
+            if (_roots.TryGetValue("workspace", out var page) && page is WorkspacePage wp)
+                wp.DisposeFlowHost();
+        };
         Activated += (_, args) =>
         {
             if (args.WindowActivationState != WindowActivationState.Deactivated)
@@ -235,6 +245,19 @@ public sealed partial class MainWindow : Window
     {
         GoTo("workspace");
         if (RootPage("workspace") is WorkspacePage wp) wp.SelectTask(taskId);
+    }
+
+    public void OpenProjectFlowInWorkspace(string? repoPathOrId, bool openFlow = true)
+    {
+        GoTo("workspace");
+        if (RootPage("workspace") is WorkspacePage wp) wp.OpenProjectFlow(repoPathOrId, openFlow);
+    }
+
+    public Task<bool> CaptureFlowCanvasPngAsync(string filePath)
+    {
+        if (_roots.TryGetValue("workspace", out var page) && page is WorkspacePage wp)
+            return wp.CaptureFlowPngAsync(filePath);
+        return Task.FromResult(false);
     }
 
     public void ResizeLogical(int width, int height)

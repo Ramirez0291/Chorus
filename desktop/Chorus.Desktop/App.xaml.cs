@@ -80,11 +80,14 @@ public partial class App : Application
         UpdateTray();
     }
 
-    /// <summary>--tab overview|tasks|history|settings 切标签；--open d12 / t_xxx 直接打开派遣或任务</summary>
+    /// <summary>--tab overview|tasks|history|settings 切标签；--open d12 / t_xxx 直接打开派遣或任务；--project DIR --flow 打开项目信息流图</summary>
     private void OpenFromArgs(IReadOnlyList<string> argv)
     {
         if (Window is null) return;
         string? screenshot = null;
+        string? flowScreenshot = null;
+        string? projectPath = null;
+        var openFlow = argv.Contains("--flow");
         for (var i = 0; i + 1 < argv.Count; i++)
         {
             var value = argv[i + 1];
@@ -96,19 +99,30 @@ public partial class App : Application
             }
             if (argv[i] == "--tab" && value is "workspace" or "overview" or "memory" or "personas" or "persona" or "usage" or "routes" or "tasks" or "history" or "settings") Window.GoTo(value);
             if (argv[i] == "--screenshot") screenshot = value;
+            if (argv[i] == "--flow-screenshot") flowScreenshot = value;
+            if (argv[i] == "--project") projectPath = value;
             if (argv[i] != "--open") continue;
             if (value.Length > 1 && value[0] == 'd' && long.TryParse(value[1..], out var id)) Window.Navigator.Push(new Pages.DispatchDetailPage(id));
             else if (value.StartsWith("t_", StringComparison.Ordinal)) Window.OpenTaskInWorkspace(value);
         }
-        if (!string.IsNullOrWhiteSpace(screenshot))
+        if (!string.IsNullOrWhiteSpace(projectPath) || openFlow)
+        {
+            Window.OpenProjectFlowInWorkspace(projectPath, openFlow || !string.IsNullOrWhiteSpace(flowScreenshot));
+        }
+        if (!string.IsNullOrWhiteSpace(screenshot) || !string.IsNullOrWhiteSpace(flowScreenshot))
         {
             var outPath = screenshot;
+            var flowPath = flowScreenshot;
             _ = Task.Run(async () =>
             {
-                await Task.Delay(6200);
+                await Task.Delay(7200);
                 UI?.TryEnqueue(async () =>
                 {
-                    try { await Window.CaptureToPngAsync(outPath); }
+                    try
+                    {
+                        if (!string.IsNullOrWhiteSpace(flowPath)) await Window.CaptureFlowCanvasPngAsync(flowPath);
+                        if (!string.IsNullOrWhiteSpace(outPath)) await Window.CaptureToPngAsync(outPath);
+                    }
                     catch (Exception ex) { Log.Error("截图失败", ex); }
                     finally { ExitApp(); }
                 });
