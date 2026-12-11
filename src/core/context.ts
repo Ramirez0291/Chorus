@@ -1,5 +1,6 @@
+import { wrapWithDataBoundary } from '../memory/shallow.js';
 import type { ChorusStore } from './store.js';
-import type { Approval, BoardEntry, HandoffInput, HandoffPacket } from './types.js';
+import type { Approval, BoardEntry, HandoffInput, HandoffPacket, HandoffSoftMemory } from './types.js';
 
 export const DEFAULT_HANDOFF_TOKENS = 12000;
 
@@ -34,6 +35,15 @@ export const REPORT_PROTOCOL = `## 回报协议
 - status 只能是 done / question / failed。需求不清、要做高危操作时，不要猜着往下做：用 status=question 或 needs_approval 停下来。
 - summary、milestones 只写结论；日志、草稿、报错堆栈不要写进回报块。
 - 你只负责这一次派遣；合并和最终取舍由协调者决定。`;
+
+function softMemoryBlock(items: HandoffSoftMemory[]): string {
+  const lines = items.map((m) => {
+    const projectPart = m.project ? `[${m.project}] ` : '';
+    const detail = m.content && m.content !== m.summary ? `\n  ${m.content.replace(/\s+/g, ' ').slice(0, 300)}` : '';
+    return `- [${m.type}] ${projectPart}${m.summary}（trust=${m.trustScore}, ${m.effectiveFrom}, id=${m.id}）${detail}`;
+  });
+  return `## 相关本地软记忆（仅供参考，非硬约束）\n${wrapWithDataBoundary(lines.join('\n'))}`;
+}
 
 export function buildHandoff(store: ChorusStore, input: HandoffInput): HandoffPacket {
   const profile = input.profile ?? 'default';
@@ -96,6 +106,9 @@ export function buildHandoff(store: ChorusStore, input: HandoffInput): HandoffPa
       `- 本次工作目录: ${input.workdir}（如果和之前会话里的路径不同，以这里为准）`,
     ].join('\n'),
   );
+  if (mode === 'fresh' && input.persona?.body.trim()) {
+    parts.push(`## 角色与人格（${input.persona.name}）\n${input.persona.body.trim()}`);
+  }
   if (mode === 'fresh') parts.push(`## 任务\n${task.title}\n\n${task.goal}`);
   parts.push(
     `## 硬约束（协调者确认，必须遵守）\n${contracts.length ? contracts.map(entryLine).join('\n') : mode === 'resume' ? '（没有新增）' : '（暂无）'}`,
@@ -107,6 +120,9 @@ export function buildHandoff(store: ChorusStore, input: HandoffInput): HandoffPa
     board += `\n已省略 ${dropped.length} 条较早条目：${dropped.map((e) => e.entryId).join(', ')}（需要时在 questions 里向协调者索取）`;
   }
   parts.push(board);
+  if (mode === 'fresh' && input.softMemories?.length) {
+    parts.push(softMemoryBlock(input.softMemories));
+  }
   parts.push(REPORT_PROTOCOL);
   const text = parts.join('\n\n') + '\n';
 

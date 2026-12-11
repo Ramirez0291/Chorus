@@ -4,47 +4,61 @@ import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createAdapter, listAdapters } from '../adapters/index.js';
+import { effectiveRun, loadConfig, selectRoute } from '../core/config.js';
 import { buildHandoff } from '../core/context.js';
 import { defaultHome } from '../core/db.js';
 import { ChorusStore } from '../core/store.js';
 import { BOARD_KINDS, ChorusError, VENDORS, type BoardKind, type DispatchMode, type Vendor } from '../core/types.js';
 import { readRunSpec, startDetached, type RunSpec } from '../detach.js';
 import { executeDispatch, runDispatch, scanOrphans, type RunnerDeps } from '../runner.js';
+import { runMemoryCliCommand } from './memory-cli.js';
 
-const HELP = `chorus —— 跨厂商 Agent 协作的极薄状态与交接核心
+const VERSION = '0.2.0';
 
-任务
+const HELP = `chorus —— 跨厂商 Agent 协作、人格设定与集中本地记忆核心
+
+快速开始与健康检查
+  chorus doctor                            检查 Node / Git / 三家 CLI / MCP / 人格同步与记忆健康度
+  chorus setup [--agent A] [--sync]        初始化记忆库并打印各 Agent 的一键 MCP 接入配置
+  chorus sync [--agent A] [--remove-legacy] [--dry-run]
+                                           把人格、全局规则与浅层记忆快照安全同步到各 Agent 指令文件
+
+集中本地记忆（自动密钥拦截 + 中日英 FTS5 全文检索 + 浅层快照）
+  chorus memory write --summary S [--content C] [--type fact|decision|practice|pitfall|preference]
+                      [--zone work|private] [--project P] [--tag T]... [--evidence E]
+  chorus memory list [--zone work|private] [--type T] [--status active|superseded|disputed] [--project P] [--today]
+  chorus memory search <query> [--project P] [--zone Z] [--type T] [--include-superseded] [--limit N]
+  chorus memory get <id> | confirm <id> | deprecate <id> [--reason R] | restore <id> | move <id> --zone Z | delete <id>
+  chorus memory shallow | stats | rebuild-index | missed --topic T [--reason R]
+  chorus memory import --from <dir> [--format auto|mem0sys|v0] [--dry-run]
+
+Agent 人格与全局规则
+  chorus persona list | presets | show <slug>
+  chorus persona create <slug> (--preset P | --body TEXT | --file PATH) [--name N] [--description D]
+  chorus persona set <claude|codex|agy|claude-desktop> <persona-slug> [--enabled true|false]
+  chorus persona duplicate <from> <to> [--name N] | delete <slug>
+  chorus rule list | set <slug> --body TEXT [--title T] | delete <slug>
+
+任务与布告板
   chorus task create --title T --goal G [--repo DIR] [--base REF] [--gate CMD]... [--coordinator NAME]
   chorus task list [--status open|done|cancelled]
   chorus task brief <task>                 换窗口接管时看：硬约束、最新进展、未决问题、产物
   chorus task claim <task> --window NAME   把协调权交给当前主窗口
   chorus task close <task> [--status done|cancelled]
-
-布告板（只收 contract / milestone / question / artifact_ref）
   chorus post <task> --kind KIND --body TEXT [--ref R]... [--author NAME]
   chorus search <task> <query> [--top N]   最多 5 条
   chorus visit <entry>...                  最多 10 条
   chorus mark <entry> --status resolved|superseded|open
 
-派遣
-  chorus dispatch <task> --vendor codex|agy|claude --mode read|write [--instruction TEXT]
-                  [--profile P] [--model M] [--timeout 20m] [--max-tokens N] [--idem KEY] [--replace] [--detach]
+派遣、审批与服务
+  chorus dispatch <task> (--vendor codex|agy|claude | --tier quick|balanced|deep) --mode read|write
+                  [--instruction TEXT] [--profile P] [--model M] [--effort E]
+                  [--timeout 20m] [--max-tokens N] [--idem KEY] [--replace] [--detach]
   chorus preview <task> --vendor V [--profile P]   只看交接包，不派遣
-  chorus status <task>                     派遣列表
-  chorus abandon <task> <dispatch> [--reason TEXT]
-  chorus reconcile <task> <dispatch> --outcome succeeded|failed [--note TEXT]
-  chorus reset-circuit <task>
-
-审批与通知
-  chorus approvals [--task T] [--status pending|approved|denied|expired]
-  chorus approve <approval> | chorus deny <approval>   human_permission 只能由人在终端里亲自确认
-  chorus notifications [--task T]          取走未读通知（只有完成、追问、审批、失败四类）
-
-其他
-  chorus audit <task> [--event E]
-  chorus scan                              孤儿派遣标 unknown、过期审批标 expired
-  chorus adapters                          三家 harness 是否可用及能力标签
-  chorus mcp                               以 stdio 启动 MCP 服务
+  chorus status <task> | abandon <task> <dispatch> | reconcile <task> <dispatch> --outcome succeeded|failed
+  chorus reset-circuit <task> | approvals | approve <id> | deny <id> | notifications | audit <task> | scan | adapters
+  chorus mcp [--agent NAME]                以 stdio 启动统一 MCP 服务（协作 chorus_* + 记忆 memory_*）
+  chorus bridge                            桌面应用的数据通道（标准输入输出上的 JSON 行，不开端口）
 
 全局：--home DIR（默认 $CHORUS_HOME 或 ~/.chorus）  --json`;
 
@@ -70,6 +84,8 @@ const OPTIONS = {
   instruction: { type: 'string' },
   profile: { type: 'string' },
   model: { type: 'string' },
+  effort: { type: 'string' },
+  tier: { type: 'string' },
   timeout: { type: 'string' },
   'max-tokens': { type: 'string' },
   idem: { type: 'string' },
@@ -81,6 +97,34 @@ const OPTIONS = {
   task: { type: 'string' },
   event: { type: 'string' },
   'as-agent': { type: 'string' },
+  // 记忆、人格、同步与诊断选项
+  agent: { type: 'string' },
+  'dry-run': { type: 'boolean' },
+  'remove-legacy': { type: 'boolean' },
+  'claude-target': { type: 'string' },
+  'codex-target': { type: 'string' },
+  'agy-target': { type: 'string' },
+  from: { type: 'string' },
+  format: { type: 'string' },
+  summary: { type: 'string' },
+  content: { type: 'string' },
+  evidence: { type: 'string' },
+  type: { type: 'string' },
+  zone: { type: 'string' },
+  project: { type: 'string' },
+  tag: { type: 'string', multiple: true },
+  today: { type: 'boolean' },
+  'include-superseded': { type: 'boolean' },
+  limit: { type: 'string' },
+  'superseded-by': { type: 'string' },
+  topic: { type: 'string' },
+  name: { type: 'string' },
+  description: { type: 'string' },
+  file: { type: 'string' },
+  preset: { type: 'string' },
+  persona: { type: 'string' },
+  enabled: { type: 'string' },
+  sync: { type: 'boolean' },
 } as const;
 
 type Values = ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositionals: true }>>['values'];
@@ -110,10 +154,17 @@ export function modelArgs(vendor: Vendor, model: string | undefined): string[] {
   return vendor === 'codex' ? ['-m', model] : ['--model', model];
 }
 
-export function makeDeps(home: string, model?: string): RunnerDeps {
+export function makeDeps(home: string, model?: string, effort?: string): RunnerDeps {
   return {
     home,
-    adapterFor: (vendor) => createAdapter(vendor, { extraArgs: modelArgs(vendor, model) }),
+    adapterFor: (vendor) => {
+      const extraArgs = modelArgs(vendor, model);
+      if (effort) {
+        if (vendor === 'codex') extraArgs.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`);
+        else extraArgs.push('--effort', effort);
+      }
+      return createAdapter(vendor, { extraArgs });
+    },
     log: (line) => process.stderr.write(`[chorus] ${line}\n`),
   };
 }
@@ -146,7 +197,19 @@ export async function main(argv: string[]): Promise<number> {
 
   if (cmd === 'mcp') {
     const { startMcpServer } = await import('../mcp/server.js');
-    await startMcpServer({ home });
+    await startMcpServer({ home, agentName: values.agent });
+    return 0;
+  }
+
+  const memExit = await runMemoryCliCommand(cmd, sub, rest, values, home);
+  if (memExit !== null) {
+    return memExit;
+  }
+
+  if (cmd === 'bridge') {
+    // 桌面应用把这个进程当子进程启动；标准输出只走协议行，日志一律写标准错误
+    const { runBridge } = await import('../panel/bridge.js');
+    await runBridge({ home, input: process.stdin, output: process.stdout, version: VERSION });
     return 0;
   }
 
@@ -258,20 +321,23 @@ export async function main(argv: string[]): Promise<number> {
 
       case 'dispatch': {
         const taskId = need(sub, '<task>');
-        const vendor = vendorOf(values.vendor);
+        const cfg = loadConfig(home);
+        const { vendor, model, effort } = selectRoute(cfg, values.vendor, values.tier);
         const mode = need(values.mode, '--mode') as DispatchMode;
-        const spec: RunSpec = {
-          instruction: values.instruction,
+        // 命令行没给的参数用设置（<home>/config.json）里的默认值补齐，补齐后的值记进运行参数留档
+        const eff = effectiveRun(cfg, vendor, {
           timeoutMs: parseDuration(values.timeout),
           maxTokens: values['max-tokens'] ? Number(values['max-tokens']) : undefined,
-          model: values.model,
-        };
+          model: values.model ?? model,
+          effort: values.effort ?? effort,
+        });
+        const spec: RunSpec = { instruction: values.instruction, ...eff };
         if (values.detach) {
           const { dispatch, reused } = startDetached(store, home, { taskId, vendor, mode, profile: values.profile, idemKey: values.idem, replace: values.replace }, spec);
           out(values, { dispatch, reused }, () => `d${dispatch.dispatchId} ${reused ? '（幂等键已存在，未重复派遣）' : '已在后台运行'}；用 chorus notifications 或 chorus status ${taskId} 查看`);
           return 0;
         }
-        const r = await runDispatch(store, { taskId, vendor, mode, profile: values.profile, idemKey: values.idem, replace: values.replace, ...spec }, makeDeps(home, values.model));
+        const r = await runDispatch(store, { taskId, vendor, mode, profile: values.profile, idemKey: values.idem, replace: values.replace, ...spec }, makeDeps(home, spec.model, spec.effort));
         out(values, r, () => {
           const d = r.dispatch;
           const lines = [`d${d.dispatchId} ${d.vendor}/${d.mode} → ${d.status}（交接包 ${r.handoffMode ?? '-'}${r.resumed ? '，已续上原生会话' : ''}）`];
@@ -288,7 +354,7 @@ export async function main(argv: string[]): Promise<number> {
       case '_run': {
         const dispatchId = Number(need(sub, '<dispatch>'));
         const spec = readRunSpec(home, dispatchId);
-        const r = await executeDispatch(store, dispatchId, spec, makeDeps(home, spec.model));
+        const r = await executeDispatch(store, dispatchId, spec, makeDeps(home, spec.model, spec.effort));
         console.log(JSON.stringify({ status: r.dispatch.status, summary: r.dispatch.summary, error: r.dispatch.error, notes: r.notes }));
         return 0;
       }

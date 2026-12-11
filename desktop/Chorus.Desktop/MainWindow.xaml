@@ -1,0 +1,84 @@
+<Window
+    x:Class="Chorus.Desktop.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- 实色底：避免 Mica 遇浅色壁纸洗灰，三层表面层级更清晰 -->
+    <Grid x:Name="Root" Language="zh-CN" Background="{ThemeResource ShellBaseBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="44" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="32" />
+        </Grid.RowDefinitions>
+
+        <!-- 标题栏：图标、三个核心工作模式、（空白处可拖动）、快捷新建、状态和工具按钮 -->
+        <Grid x:Name="AppTitleBar" Padding="14,0,0,0" BorderBrush="{ThemeResource SurfaceBorderBrush}" BorderThickness="0,0,0,1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition x:Name="CaptionSpace" Width="138" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,16,0" VerticalAlignment="Center">
+                <Image Source="ms-appx:///Assets/Chorus.png" Width="18" Height="18" VerticalAlignment="Center" />
+                <TextBlock Text="Chorus" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" />
+            </StackPanel>
+            <StackPanel x:Name="Tabs" Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" />
+            <StackPanel x:Name="Tools" Grid.Column="3" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center" Margin="0,0,6,0">
+                <Button x:Name="NewTaskButton" Style="{StaticResource TabButtonStyle}" Padding="9,4">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon Glyph="&#xE710;" FontSize="11" VerticalAlignment="Center" />
+                        <TextBlock x:Name="NewTaskLabel" Text="新建任务" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="StatusButton" Style="{StaticResource TabButtonStyle}" Padding="8,4">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Ellipse x:Name="StatusDot" Width="7" Height="7" Style="{StaticResource DotNeutral}" VerticalAlignment="Center" />
+                        <TextBlock x:Name="StatusText" Style="{StaticResource CaptionSecondary}" MaxWidth="150" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="RefreshButton" Style="{StaticResource ToolButtonStyle}">
+                    <FontIcon Glyph="&#xE72C;" FontSize="13" />
+                </Button>
+                <ToggleButton x:Name="PinButton" Style="{StaticResource ToolToggleStyle}">
+                    <FontIcon Glyph="&#xE718;" FontSize="13" />
+                </ToggleButton>
+                <Button x:Name="SettingsButton" Style="{StaticResource ToolButtonStyle}">
+                    <FontIcon Glyph="&#xE713;" FontSize="14" />
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- 中间主内容区 -->
+        <Grid Grid.Row="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <InfoBar x:Name="LinkBar" IsOpen="False" IsClosable="False" Margin="16,4,16,4" />
+            <ContentControl
+                x:Name="PageHost"
+                Grid.Row="1"
+                HorizontalContentAlignment="Stretch"
+                VerticalContentAlignment="Stretch"
+                IsTabStop="False" />
+        </Grid>
+
+        <!-- 全局底部状态栏：三端实时额度条 + 快捷模型分配入口 -->
+        <Grid
+            x:Name="StatusBar"
+            Grid.Row="2"
+            Background="{ThemeResource StatusBarSurfaceBrush}"
+            BorderBrush="{ThemeResource SurfaceBorderBrush}"
+            BorderThickness="0,1,0,0"
+            Padding="10,0,10,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel x:Name="QuotaStrip" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" />
+            <StackPanel x:Name="StatusRight" Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" />
+        </Grid>
+    </Grid>
+</Window>

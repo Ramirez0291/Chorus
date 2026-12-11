@@ -1,83 +1,201 @@
-# Chorus（原型 v0）
+# Chorus
 
-跨厂商 Agent 协作的极薄本地状态与交接核心。主窗口随你挑（Claude Code、Codex、agy……），Chorus 只管一次交接所需的**任务契约、证据和权限**。来龙去脉见 [Chorus-Blog.md](Chorus-Blog.md)，工程契约见 [SPEC.md](SPEC.md)。
+**我不想再多装一个全能 ADE 桌面壳，只想让手上的几家 AI 好好配合干活。**
 
-## 博客里的四块补丁，原型里对应什么
+[![Node >= 24](https://img.shields.io/badge/Node-%3E%3D24-339933)]()
+[![SQLite Built-in](https://img.shields.io/badge/SQLite-node%3Asqlite%20FTS5-003B57)]()
+[![Windows Tray App](https://img.shields.io/badge/Desktop-WinUI%203-0078D4)]()
+[![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue)]()
 
-| 补丁 | 落在哪 |
-| --- | --- |
-| 布告板：里程碑 + 有界读取 + 必达队列 | `board_entries` 只收 4 类、正文 ≤1500 字；`search` 最多 5 条、`visit` 最多 10 条；contract 在交接包里永不裁剪 |
-| Dispatch ID 围栏 + worktree | 单调 `dispatch_id`；重派后旧派遣的一切回报判 `stale_dispatch` 并入审计；连续 3 次失败熔断；`unknown` 只能人工对账；写任务一律独立 worktree，合并权留给人 |
-| 双层会话游标 | `provider_sessions` 记各家原生会话 id 和已同步到的布告板 seq；再找同一家时续原生会话、只推增量；续不上就丢游标重开并写明 |
-| 软记忆 / 硬范式 + 审批归属 | 任务上的 `gates` 是确定性门禁，退出码非 0 直接打回；`human_permission` 只能人在真实终端里亲手批，Agent 经 MCP 代批会被拒；审批过期永远不是批准 |
+---
 
-三家 harness 目前都走一次性 CLI（`codex exec --json` / `agy -p --output-format json` / `claude -p --output-format json`），能力标签如实登记为：可观察、可中断、可恢复，**不可追问、不可审批**。升级到 `codex app-server`、`agy acp`、Claude Agent SDK 是下一步。
+## 为什么会攒出这个东西？
 
-## 用法
+重度写代码的开发者，现在手上大概率都不止一个 AI 订阅。
+
+我自己的日常就很典型：主力待在 Claude Code 里干活，碰上棘手的并发逻辑或者想换个脑子审代码，顺手派给 Codex；查长资料、做梳理的时候切去 Antigravity 或 Claude 桌面端。说实话，Claude 待在 Claude Code 里、Codex 待在 Codex 里，各自顺着官方后训练出来的原生 Harness 跑，单点战斗力才最满——我并不想为了“统一”，把所有工具全塞进一个吃掉好几个 G 内存的 Electron 大壳子里。
+
+真正让人每天挠头的，从来不是缺个新外壳，而是三件很实在的事：
+
+1. **记忆碎了一地**：昨天在 Claude Code 里拍板的架构决策和踩过的坑，今天切到 Codex 又得从头讲一遍。
+2. **人格各管各的，还怕被乱改**：想让 Claude 当严谨架构师、Codex 当写代码/审代码的狠人、Antigravity 当调研员，总不能手工维护好几份 `CLAUDE.md` / `AGENTS.md` / `GEMINI.md`；更不想哪天被某个工具悄悄往记忆前面加一句“随便看看的参考笔记，不算指令”，把我定下的铁律直接降权无视——这谁顶得住？
+3. **跨厂派活没有护栏**：手工复制粘贴上下文会漏掉硬约束，并发改代码容易写串分支，最吓人的是超时重派之后，老进程半小时后“诈尸”跑完回报，静默把新成果覆盖掉。
+
+所以 Chorus 的定位很克制：**把主窗口的自由还给你，底下的 Worker 全部保留各家原生 CLI 和你自己的订阅**，它自己只当一层极薄的本地核心：
+
+- **集中本地记忆**（把之前单独写的 `mem0sys` 完整融了进来）：一次记下，全端共享，不锁死在任何一家云端。
+- **分 Agent 人格与规则**：给每家配好人设，安全同步到各自的指令文件，不碰你手写的其他内容。
+- **跨厂商任务接力**：硬约束必达、独立 `git worktree`、`dispatch_id` 防诈尸围栏、确定性门禁验收、原生会话增量续接。
+- **一个常驻托盘的小窗口（Windows）**：用来看状态、管记忆、切人格、盯用量。
+
+> **说好不造桌面壳，怎么又多了个桌面应用？**  
+> 因为它根本不是 ADE。之前试过本地网页面板，但每次想看一眼状态还得先开终端敲命令起服务，实在太难用，索性归档了。现在这个 WinUI 3 小窗口平时缩在系统托盘里，**不开任何网络端口**，纯靠父子进程 stdio 管道通信——不托管终端、不替你写代码、也不越权代批，纯粹是个顺手好用的本地控制台。
+
+---
+
+## 核心设计：不搞玄学，只补真痛点
+
+### 1. 跨厂商接力：四块“防翻车”补丁
+
+把活派给另一家 Agent 时，最怕的不是模型不够聪明，而是协作失调、漏约束和脏写：
+
+- **有界布告板 + 硬约束必达**：布告板只收 4 类条目（`contract` / `milestone` / `question` / `artifact_ref`），单条最多 1500 字，搜索最多回 5 条、查看最多 10 条——所有试错日志和报错堆栈全锁在临时目录里，别往布告板倒垃圾。你定下的硬约束（`contract`）走必达队列，进交接包时**永不裁剪**。
+- **`dispatch_id` 围栏 + 独立 `git worktree`**：每次派活都有全局单调递增的 `dispatch_id`。重派或放弃之后，哪怕旧进程半小时后诈尸回报，系统直接甩一个 `stale_dispatch` 记进审计日志；连续失败 3 次自动熔断；状态不明（`unknown`）绝不无脑重试，老老实实等人工对账。涉及写代码的派遣一律开独立 `git worktree`（分支 `chorus/<task>/d<n>`），最终合并权永远握在人手里。
+- **双层会话游标**：在本地 SQLite 里记下每家模型的原生 session ID 和已经同步到的布告板位置。同一个任务再找同一家时，尽量续上原生会话、只推漏掉的那段增量；续不上就老实丢游标重开并写明，不混着糊弄人。
+- **硬范式下沉成门禁，别光靠“向提示词祈祷”**：任务上直接挂确定性门禁（`gates`，比如单测、typecheck、lint），退出码非 0 直接打回，上下文再长也不会“忘了”。
+
+### 2. 集中本地记忆：人看得懂，密钥写不进去
+
+默认存在 `~/.chorus/memory/`（可用 `CHORUS_HOME` / `--home` 改根目录，或用 `CHORUS_MEMORY_HOME` 单独指定记忆目录）：
+
+- **纯 Markdown 是唯一真相源**：一条记忆就是一个带 YAML frontmatter 的 `.md` 文件，随时能直接打开编辑或用 git 备份。`.index/search.db` 只是 SQLite FTS5 索引缓存，删了随时重建。
+- **治好中日文搜不到双字词的毛病**：自建 `unicode61` + 2-gram/1-gram CJK 预切分，像「窄屏」「采购」「楽天」这种 SQLite 默认 trigram 搜不到的词都能稳稳命中。
+- **`work` / `private` 双分区**：私人区的东西严格锁在本机，绝不会混进代码派遣的交接包里。
+- **确定性信任分**：`本人确认 (100)` > `本人口述 (85)` > `Agent 推断 (65)` > `外部导入 (55)` > `外部内容 (35)`，加上跨会话确认加分、新鲜度微调和争议降权，谁该排前面算得明明白白。
+- **12 条密钥正则硬拦截（Secret Guard）**：写记忆、改人格、存规则前全部过一遍扫描，私钥、OpenAI/Anthropic Key、GitHub Token、AWS Key、JWT、数据库连接串、中英文密码赋值，命中直接拒写，绝不落盘。
+- **软记忆与硬约束彻底劈开**：2000 字以内的浅层快照（`shallow.md`）零模型依赖即时重算，只收 `work` 区有效且非 `external` 的条目，强制包在 `<chorus-memory>` 数据边界里当“历史事实参考”，绝不和你的硬约束混在一起互相打架。
+
+### 3. 分 Agent 人格与安全同步
+
+- 人格文件放在 `memory/personas/*.md`，独立于记忆评分，而且 **MCP 不暴露任何修改人格的工具**——模型改不了自己人设。
+- 内置 5 套能直接上手的模板：`default`（通用务实）、`architect`（严谨架构师）、`coder`（专注实现工程师）、`reviewer`（苛刻代码审查官）、`researcher`（深度调研分析员），随便改、复制或自己写。
+- 运行 `chorus sync` 时，只更新 `~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`、`~/.gemini/GEMINI.md` 里的 `<!-- BEGIN chorus-memory --> ... <!-- END chorus-memory -->` 托管区块，区块外你自己写的内容、BOM、换行符原样保留；首次写入或用 `--remove-legacy` 清理旧块前会自动备份到 `memory/backups/`。
+- Claude 桌面端也顺手照顾到了，内置可一键复制的 `claude_desktop_config.json` 和首轮 `memory_bootstrap` 引导词。
+
+### 4. 两条死守的底线
+
+写这套东西的时候就给自己划了两条绝不松口的红线：
+
+1. **审批永远归人**：涉及 `human_permission` 的审批，Agent 经 MCP 代批一律直接拒掉，必须在真实终端（TTY）里由人亲手敲一遍审批 ID 才算数；**审批超时永远不会自动变成批准**。桌面端就算开着 Windows 勿扰，也会在右下角弹一张不抢焦点的小卡片提醒你，点一下拉起终端去确认。
+2. **绝不偷切计费，绝不背着你放飞权限**：拉起 Worker 时绝不注入任何 `*_API_KEY` 环境变量（不背着你从订阅额度切到按量计费的 API Key），也绝不往命令行里塞 `--yolo`、`--dangerously-skip-permissions`、`danger-full-access` 这类参数。
+
+---
+
+## 3 分钟跑起来
+
+### 环境要求
+
+- **Node.js ≥ 24.0.0**（直接用内置 `node:sqlite`，零 C++ 原生编译依赖，省心）
+- **Git**（写任务开独立 worktree 用）
+- 至少装好并登录一家原生 CLI：`claude`（Claude Code）、`codex` 或 `agy`（Antigravity）
+- （可选，仅编译 Windows 桌面小窗口需要）**.NET 9 SDK**
+
+### 1. 拉代码编译
 
 ```powershell
 npm install
 npm run build
 ```
 
+### 2. 先体检，再初始化
+
 ```powershell
-node dist/cli/index.js help
+# 扫一遍本机 Node、Git、三家 CLI、记忆库和同步状态
+node dist/cli/index.js doctor
+
+# 初始化 ~/.chorus 与记忆库，顺手把各家的一键 MCP 配置打出来
+node dist/cli/index.js setup
 ```
 
-一次典型的接力（数据默认在 `~/.chorus`，可用 `--home` 或 `CHORUS_HOME` 改）：
+只需要在各家客户端挂一次统一 MCP（`chorus mcp --agent <claude|codex|agy|claude-desktop>`），协作工具（`chorus_*`）和记忆工具（`memory_*`）就全打通了。
+
+### 3. 给各家分配人格并同步
 
 ```powershell
-node dist/cli/index.js task create --title "窄屏价格" --goal "修好窄屏下价格被挤没" --repo D:\shop --gate "npm test" --coordinator claude-code
+# 从内置模板建几套常用人格
+node dist/cli/index.js persona create architect --preset architect
+node dist/cli/index.js persona create coder --preset coder
+node dist/cli/index.js persona create researcher --preset researcher
+
+# 按习惯分派给不同 Agent
+node dist/cli/index.js persona set claude architect
+node dist/cli/index.js persona set codex coder
+node dist/cli/index.js persona set agy researcher
+
+# 安全同步进各家指令文件（以前用过旧版 mem0sys 或 v0 的话，加 --remove-legacy 先备份再清旧块）
+node dist/cli/index.js sync --remove-legacy
 ```
 
+如果之前攒过 `~/.mem0sys` 或旧版 v0 记忆库，可以单向导进来，原目录一个字节不碰：
+
 ```powershell
+node dist/cli/index.js memory import --from "$env:USERPROFILE\.mem0sys" --dry-run
+node dist/cli/index.js memory import --from "$env:USERPROFILE\.mem0sys"
+```
+
+### 4. 启动托盘桌面小窗口（Windows 推荐）
+
+```powershell
+npm run desktop
+```
+
+编完直接双击 `desktop\publish\Chorus.exe`。想先拿假数据逛一圈看看长什么样，也可以跑一下演示库：
+
+```powershell
+npx tsx tests/panel/seed-cli.ts .chorus-dev/demo-home
+.\desktop\publish\Chorus.exe --home .chorus-dev\demo-home
+```
+
+在「设置」里能一键加到开始菜单和开机自启（开机静默缩进托盘，不弹脸）。
+
+---
+
+## 常用命令速查
+
+平时在主窗口里走 MCP 最省事，想在终端里直接敲，常用的也就这几条：
+
+```powershell
+# 体检与接入
+node dist/cli/index.js doctor
+node dist/cli/index.js setup --agent claude --sync
+
+# 记一条、搜一条、看今天的记忆
+node dist/cli/index.js memory write --summary "金额一律用整数分" --type decision --zone work --project shop
+node dist/cli/index.js memory search "整数分"
+node dist/cli/index.js memory list --today
+node dist/cli/index.js memory stats
+
+# 看人格与同步预演
+node dist/cli/index.js persona presets
+node dist/cli/index.js persona list
+node dist/cli/index.js sync --dry-run
+
+# 走一趟完整的跨厂派单
+node dist/cli/index.js task create --title "窄屏价格" --goal "修好窄屏下价格被挤没" --repo D:\shop --gate "npm test" --coordinator claude
 node dist/cli/index.js post t_xxxxxxxx --kind contract --body "窄屏下价格和购买按钮必须同时可见"
-```
-
-```powershell
-node dist/cli/index.js dispatch t_xxxxxxxx --vendor codex --mode write
-```
-
-```powershell
-node dist/cli/index.js task claim t_xxxxxxxx --window agy
-```
-
-```powershell
+node dist/cli/index.js dispatch t_xxxxxxxx --tier balanced --mode write
 node dist/cli/index.js task brief t_xxxxxxxx
 ```
 
-在主窗口里用 MCP 更顺手（工具名都以 `chorus_` 开头）：
+---
+
+## 短板摆在明面上（以及什么时候别用它）
+
+光夸自己没意思，现在版本还不够完美的地方直接摊开说：
+
+- **三家适配器目前还是“一次性 CLI”**：现在走的是 `codex exec` / `agy -p` / `claude -p`，能观察（Codex）、能中断、能续会话，但**还不能半路暂停追问或中途弹审批**，Worker 只能在跑完这一轮后的回报里提出 `question` 或 `needs_approval`。升级到 `codex app-server`、`agy acp`、Claude Agent SDK 双向通道是下一步的事。
+- **worktree 故意不自动合也不自动删**：每次写派遣的成果落在 `chorus/<task>/d<n>` 分支，目录在 `~/.chorus/worktrees/`。验收完自己 `git merge`，麻烦一点，但心里踏实。
+- **桌面应用目前只有 Windows 版（WinUI 3）**：底层 CLI、MCP、数据层和 `chorus bridge` 都是跨平台的，macOS / Linux 想套小窗口的话得另写壳。另外托盘图标第一次可能会躲进任务栏的 `^` 折叠区，手动拖出来就行；如果 Node 是只在某个终端里临时加进 PATH 的，在设置里手填一下路径。
+- **别盲从架构洁癖**：
+  - 如果你只是**偶尔跨模型问一句**，开两个原生窗口手动复制粘贴，零维护成本，最香，真没必要上 Chorus。
+  - 如果你天天同时盯 4、5 个 worktree、重度靠内置浏览器点元素调前端，直接上 Orca 这类重型工位更顺手。
+  - 如果你跟我一样——**主窗口随任务随便换、想把所有模型拴在同一套本地记忆和规矩上、关掉一个窗口换另一家工具时依然清清楚楚知道“谁在干什么、哪些决定还算数、哪份改动可以放心合进主分支”**——那 Chorus 就是冲着这件事写的。
+
+---
+
+## 更多文档与开发
+
+- 为什么做这套东西、对比 Orca / T3 Code 的完整思考：[Chorus-Blog.md](Chorus-Blog.md)
+- 核心数据模型、围栏、游标与交接包契约：[SPEC.md](SPEC.md)
+- 常驻托盘桌面小窗口的设计与 stdio 协议：[DESKTOP.md](DESKTOP.md)
+
+开发与测试：
 
 ```powershell
-claude mcp add chorus -- node C:\Users\れいげつ\Documents\ClaudeCowork\Chorus\dist\cli\index.js mcp
+npm run typecheck    # TypeScript 严格类型检查
+npm test             # 跑全部单元、验收盲测、适配器、面板与记忆/人格测试
+npm run build        # 编译 dist/
+npm run desktop      # 编译并发布 desktop/publish/Chorus.exe
 ```
-
-## 已知限制（v0）
-
-- 三家都是一次性 CLI：worker 中途不能追问、不能等审批，只能在回报里提 `question` / `needs_approval` 然后结束这一轮。
-- 合并不自动：每次写派遣的成果在分支 `chorus/<task>/d<n>` 上，验收后自己 `git merge`；worktree 也不自动清理（在 `~/.chorus/worktrees/`）。
-- Claude 的原生会话按项目目录存，换了 worktree 多半续不上，会自动丢游标、开新会话重来。
-- agy 的 prompt 走命令行参数，交接包超过 3 万字符会直接失败，需要调小 `--max-tokens`。
-- `chorus approve` 要求真实终端（TTY）是护栏，不是安全边界。
-
-## 下一步
-
-1. 适配器升级到双向通道：`codex app-server`（中断、插话、审批拦截）、`agy acp`、Claude Agent SDK 的 `canUseTool`。
-2. 软记忆接 mem0sys：交接包里按任务检索几条相关记忆，和硬约束分开放。
-3. `chorus merge <task> <dispatch>`：门禁复跑通过后再合并，合并人记入审计。
-
-## 开发
-
-```powershell
-npm run typecheck
-```
-
-```powershell
-npm test
-```
-
-- `tests/acceptance/`：agy 只看 SPEC 写的盲测。
-- `tests/adapters/`：Codex 写的适配器与 worktree 测试，用假二进制和 `tests/adapters/fixtures/` 里的真实 CLI 输出。
-- `tests/unit/`：runner 端到端（假适配器 + 真 git worktree）、MCP、SPEC 第 8 节澄清。
 
 许可：AGPL-3.0-only。

@@ -115,6 +115,10 @@ CREATE TABLE IF NOT EXISTS audit_log (
   event TEXT NOT NULL,
   detail_json TEXT NOT NULL DEFAULT 'null'
 );
+-- 面板按派遣、按事件查审计（运行记录、围栏拒绝），按状态找派遣；只加索引，不改表结构
+CREATE INDEX IF NOT EXISTS idx_audit_dispatch ON audit_log(dispatch_id, event);
+CREATE INDEX IF NOT EXISTS idx_audit_event ON audit_log(event, id);
+CREATE INDEX IF NOT EXISTS idx_dispatches_status ON dispatches(status, task_id);
 `;
 
 export function openDatabase(dbPath: string): DatabaseSync {

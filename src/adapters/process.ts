@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { join } from 'node:path';
-import type { AdapterOptions, AdapterRunInput, AdapterRunResult, Vendor } from '../core/types.js';
+import { statSync } from 'node:fs';
+import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import type { AdapterOptions, AdapterRunInput, AdapterRunResult, TokenUsage, Vendor } from '../core/types.js';
 
 export interface CliAdapterOptions extends AdapterOptions {
   binArgs?: string[];
@@ -14,6 +15,7 @@ interface ProcessInput {
   timeoutMs?: number;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
+  allowWindowsCmd?: boolean;
   onSpawn?: (pid: number) => void;
   onStdoutLine?: (line: string) => void;
 }
@@ -111,6 +113,49 @@ async function killTree(pid: number, launched: number, startedBy: number): Promi
   if (fallback.exitCode !== 0) throw new Error(fallback.stderr.trim() || 'Cannot terminate process tree');
 }
 
+// 只在 PATH 里找可执行文件，返回绝对路径；找不到返回 null。
+// Windows 上按裸名 spawn 时 libuv 会先搜子进程的 cwd，而 cwd 常常是待处理的仓库或 worktree：
+// 仓库里放一个 git.exe、codex.exe 就会被执行（2026-12-09 Codex 安全审查指出）。
+// 按子进程实际要用的环境找：调用方给了专用 PATH 就用它的（Windows 上环境变量名不分大小写）。
+// POSIX 上还要有执行权限，排在前面的不可执行同名文件不能挡住后面的程序（2026-12-09 Codex 复查指出）。
+export function resolveBin(name: string, env: NodeJS.ProcessEnv = process.env, allowWindowsCmd = false): string | null {
+  if (isAbsolute(name)) return name;
+  if (name.includes('/') || name.includes('\\')) return resolve(name);
+  const pathKey = Object.keys(env).find((k) => (process.platform === 'win32' ? k.toUpperCase() === 'PATH' : k === 'PATH'));
+  const exts = process.platform === 'win32' ? ['.exe', '.com', ...(allowWindowsCmd ? ['.cmd'] : [])] : [''];
+  const lower = name.toLowerCase();
+  for (const dir of ((pathKey ? env[pathKey] : '') ?? '').split(delimiter)) {
+    // PATH 里的相对目录同样指向 cwd，跳过
+    if (!dir || !isAbsolute(dir)) continue;
+    for (const ext of exts) {
+      const file = join(dir, ext && lower.endsWith(ext) ? name : name + ext);
+      try {
+        const st = statSync(file);
+        if (st.isFile() && (process.platform === 'win32' || (st.mode & 0o111) !== 0)) return file;
+      } catch {
+        /* 不存在就看下一个 */
+      }
+    }
+  }
+  return null;
+}
+
+function cliCommand(bin: string, input: ProcessInput) {
+  if (process.platform !== 'win32' || !input.allowWindowsCmd || !/\.cmd$/i.test(bin)) {
+    return { bin, args: input.args, env: input.env };
+  }
+  // Batch shims can reparse %* themselves. Only opt in for fixed, simple arguments.
+  if (/["\r\n]/.test(bin) || input.args.some(arg => !arg || /[^a-z0-9_./-]/i.test(arg))) {
+    throw new Error('Unsafe arguments for a Windows CLI shim');
+  }
+  return {
+    bin: join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe'),
+    args: ['/d', '/v:off', '/s', '/c', '""%CHORUS_CLI_PATH%" %CHORUS_CLI_ARGS%"'],
+    env: { ...(input.env ?? process.env), CHORUS_CLI_PATH: bin, CHORUS_CLI_ARGS: input.args.join(' ') },
+    windowsVerbatimArguments: true,
+  };
+}
+
 export async function runProcess(input: ProcessInput): Promise<ProcessResult> {
   const result: ProcessResult = {
     exitCode: null, stdout: '', stderr: '', timedOut: false,
@@ -118,11 +163,18 @@ export async function runProcess(input: ProcessInput): Promise<ProcessResult> {
   };
   if (result.interrupted) return result;
 
+  const bin = resolveBin(input.bin, input.env ?? process.env, input.allowWindowsCmd);
+  if (!bin) {
+    result.spawnError = Object.assign(new Error(`spawn ${input.bin} ENOENT（PATH 里找不到）`), { code: 'ENOENT' });
+    return result;
+  }
   const launched = Date.now();
   let child: ChildProcessWithoutNullStreams;
   try {
-    child = spawn(input.bin, input.args, {
-      cwd: input.cwd, env: input.env, shell: false, windowsHide: true,
+    const command = cliCommand(bin, input);
+    child = spawn(command.bin, command.args, {
+      cwd: input.cwd, env: command.env, shell: false, windowsHide: true,
+      windowsVerbatimArguments: command.windowsVerbatimArguments,
       detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
     });
   } catch (error) {
@@ -213,17 +265,20 @@ export function parseObject(text: string): Record<string, unknown> | null {
 }
 
 export function finish(input: AdapterRunInput, proc: ProcessResult, valid: boolean,
-  id: unknown, reply: unknown, diagnostic = ''): AdapterRunResult {
+  id: unknown, reply: unknown, diagnostic = '', usage: TokenUsage | null = null): AdapterRunResult {
   let outcome: AdapterRunResult['outcome'] = 'failed';
+  // 空回复不算完成：2026-12-09 实测 agy 的工具在无头模式被拒后，会以 SUCCESS、退出码 0 和空回复收尾
+  const hasReply = typeof reply === 'string' && reply.trim() !== '';
   if (proc.interrupted) outcome = 'interrupted';
   else if (proc.timedOut) outcome = 'timeout';
   else if (proc.spawnError) outcome = 'start_failed';
-  else if (proc.exitCode === 0 && valid && typeof id === 'string' && id && typeof reply === 'string') outcome = 'completed';
+  else if (proc.exitCode === 0 && valid && typeof id === 'string' && id && hasReply) outcome = 'completed';
+  if (outcome === 'failed' && proc.exitCode === 0 && valid && !hasReply) diagnostic = 'worker 正常退出，但没有给出任何回复';
   const nativeSessionId = typeof id === 'string' && id ? id : null;
   const stderr = proc.stderr || proc.spawnError?.message || (outcome === 'failed' ? diagnostic : '');
   return {
     outcome, nativeSessionId, resumed: outcome === 'completed' && !!nativeSessionId && nativeSessionId === input.resumeSessionId,
     finalText: typeof reply === 'string' ? reply : '', exitCode: proc.exitCode,
-    stderrTail: stderr.slice(-4000), pid: proc.pid,
+    stderrTail: stderr.slice(-4000), pid: proc.pid, usage,
   };
 }

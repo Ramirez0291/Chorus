@@ -47,6 +47,12 @@ if (mode === 'nonzero') {
 } else if (mode === 'print-timeout') {
   code = 3;
   stderr = '[agy] print timeout after 2s';
+} else if (mode === 'empty-reply') {
+  // 2026-12-09 实测：agy 的工具在无头模式被拒后，以 SUCCESS、退出码 0 和空回复收尾
+  if (vendor === 'codex') stdout = stdout.replace(/"text":"[^"]*"/g, '"text":""');
+  if (vendor === 'agy') stdout = JSON.stringify({ ...JSON.parse(stdout), response: '' });
+  if (vendor === 'claude') stdout = JSON.stringify({ ...JSON.parse(stdout), result: '' });
+  stderr = 'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for';
 }
 process.stdout.write(stdout);
 process.stderr.write(stderr);

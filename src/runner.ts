@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { loadConfig } from './core/config.js';
 import { buildHandoff } from './core/context.js';
 import { defaultHome } from './core/db.js';
 import { runGates, type GateResult } from './core/gates.js';
@@ -14,10 +15,15 @@ import {
   type Dispatch,
   type DispatchMode,
   type HandoffPacket,
+  type HandoffPersona,
+  type HandoffSoftMemory,
   type ParsedReport,
   type Vendor,
 } from './core/types.js';
 import * as realWorktree from './core/worktree.js';
+import { loadPersonaBody, personaNameOf } from './memory/config.js';
+import { resolveMemoryHome } from './memory/paths.js';
+import { MemoryStore } from './memory/store.js';
 
 export interface WorktreeApi {
   isGitRepo(dir: string): Promise<boolean>;
@@ -39,6 +45,11 @@ export interface ExecuteOptions {
   instruction?: string;
   timeoutMs?: number;
   maxTokens?: number;
+  // 只用来留档；真正生效的模型参数在 deps.adapterFor 里
+  model?: string;
+  effort?: string;
+  // worker 提出的审批多久过期（来自设置，默认 60）
+  approvalTtlMinutes?: number;
 }
 
 export interface RunDispatchInput extends ExecuteOptions {
@@ -217,10 +228,74 @@ export async function executeDispatch(store: ChorusStore, dispatchId: number, op
     }
   };
 
-  // ---- 3. 交接包 + 运行；续会话失败就丢游标，用新会话在同一次派遣里重来 ----
-  let handoff = buildHandoff(store, { taskId, dispatchId, vendor: dispatch.vendor, profile: dispatch.profile, maxTokens: opts.maxTokens, workdir: cwd });
+  // ---- 3. 交接包（按设置附带相关工作区软记忆与目标 Agent 人格）+ 运行；续会话失败就丢游标，用新会话重来 ----
+  const loadHandoffMemoryContext = (): { softMemories: HandoffSoftMemory[]; persona: HandoffPersona | null } => {
+    const memoryDir = resolveMemoryHome({ chorusHome: home });
+    if (!existsSync(memoryDir)) return { softMemories: [], persona: null };
+    const cfg = loadConfig(home);
+    const memStore = new MemoryStore({ memoryDir, autoSyncCli: false });
+    try {
+      memStore.upgradeWorkerInstructions(dispatch.vendor);
+    } catch (err) {
+      memStore.close();
+      throw err;
+    }
+    try {
+      let softMemories: HandoffSoftMemory[] = [];
+      if (cfg.memory.injectIntoHandoff && cfg.memory.handoffMaxMemories > 0) {
+        const hits = memStore.findRelevantWorkMemories(
+          `${task.title} ${task.goal}`,
+          cfg.memory.handoffMaxMemories,
+        );
+        softMemories = hits.map((h) => ({
+          id: h.id,
+          summary: h.summary,
+          content: h.content,
+          type: h.type,
+          project: h.project,
+          trustScore: h.trust_score,
+          effectiveFrom: h.effective_from,
+        }));
+      }
+      let persona: HandoffPersona | null = null;
+      if (cfg.memory.injectPersonaIntoHandoff) {
+        const mcfg = memStore.readConfig();
+        const agentCfg = mcfg.agents[dispatch.vendor];
+        if (agentCfg?.enabled !== false) {
+          const pSlug = personaNameOf(agentCfg);
+          const pBody = loadPersonaBody(memStore.paths.personasDir, pSlug);
+          if (pBody) {
+            const pRec = memStore.getPersona(pSlug);
+            persona = { name: pRec?.name ?? pSlug, body: pBody };
+          }
+        }
+      }
+      return { softMemories, persona };
+    } catch {
+      return { softMemories: [], persona: null };
+    } finally {
+      memStore.close();
+    }
+  };
+
+  let memCtx: ReturnType<typeof loadHandoffMemoryContext>;
+  try {
+    memCtx = loadHandoffMemoryContext();
+  } catch (err) {
+    return fail(`无法准备记忆与 Agent 指令：${err instanceof Error ? err.message : String(err)}`);
+  }
+  let handoff = buildHandoff(store, {
+    taskId,
+    dispatchId,
+    vendor: dispatch.vendor,
+    profile: dispatch.profile,
+    maxTokens: opts.maxTokens,
+    workdir: cwd,
+    softMemories: memCtx.softMemories,
+    persona: memCtx.persona,
+  });
   result.handoffMode = handoff.mode;
-  log(`handoff ${handoff.mode}，约 ${handoff.estimatedTokens} tokens，含 ${handoff.includedEntryIds.length} 条，省略 ${handoff.droppedEntryIds.length} 条`);
+  log(`handoff ${handoff.mode}，约 ${handoff.estimatedTokens} tokens，含 ${handoff.includedEntryIds.length} 条，省略 ${handoff.droppedEntryIds.length} 条${handoff.mode === 'fresh' && memCtx.softMemories.length ? `，附带 ${memCtx.softMemories.length} 条软记忆` : ''}`);
   let run = await runOnce(handoff);
   if (handoff.mode === 'resume' && !run.resumed && run.outcome === 'failed') {
     store.audit('resume_failed', { taskId, dispatchId, detail: { nativeSessionId: handoff.nativeSessionId, stderr: run.stderrTail.slice(-500) } });
@@ -234,7 +309,16 @@ export async function executeDispatch(store: ChorusStore, dispatchId: number, op
     }
     if (dropped) {
       notes.push(`原生会话 ${handoff.nativeSessionId} 续不上，已丢弃游标并用新会话重来`);
-      handoff = buildHandoff(store, { taskId, dispatchId, vendor: dispatch.vendor, profile: dispatch.profile, maxTokens: opts.maxTokens, workdir: cwd });
+      handoff = buildHandoff(store, {
+        taskId,
+        dispatchId,
+        vendor: dispatch.vendor,
+        profile: dispatch.profile,
+        maxTokens: opts.maxTokens,
+        workdir: cwd,
+        softMemories: memCtx.softMemories,
+        persona: memCtx.persona,
+      });
       result.handoffMode = handoff.mode;
       run = await runOnce(handoff);
     }
@@ -245,6 +329,25 @@ export async function executeDispatch(store: ChorusStore, dispatchId: number, op
   const logDir = path.join(home, 'logs');
   mkdirSync(logDir, { recursive: true });
   writeFileSync(path.join(logDir, `d${dispatchId}.final.md`), `${run.finalText}\n\n<!-- outcome=${run.outcome} exit=${run.exitCode} session=${run.nativeSessionId} -->\n\n${run.stderrTail}`, 'utf8');
+  // 给面板的历史调用留一份运行记录（审计不受围栏限制，被放弃的派遣也照记）
+  store.audit('run_finished', {
+    taskId,
+    dispatchId,
+    detail: {
+      vendor: dispatch.vendor,
+      mode: dispatch.mode,
+      outcome: run.outcome,
+      exitCode: run.exitCode,
+      handoff: { mode: handoff.mode, estimatedTokens: handoff.estimatedTokens, includedEntries: handoff.includedEntryIds.length, droppedEntries: handoff.droppedEntryIds.length },
+      resumed: run.resumed,
+      usage: run.usage ?? null,
+      model: opts.model ?? null,
+      effort: opts.effort ?? null,
+      timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      instruction: opts.instruction?.trim() ? opts.instruction.trim().slice(0, 2000) : null,
+      cwd,
+    },
+  });
 
   if (store.getDispatch(dispatchId).status === 'abandoned') {
     // 照常去上报一次：围栏会拒绝并在审计里留下 stale_dispatch，这就是“诈尸被拦”的证据
@@ -274,7 +377,7 @@ export async function executeDispatch(store: ChorusStore, dispatchId: number, op
     post('question', report.questions);
     post('artifact_ref', report.artifacts);
     for (const a of report.needsApproval.slice(0, MAX_ITEMS_PER_KIND)) {
-      store.requestApproval({ taskId, dispatchId, kind: 'human_permission', action: a.action, scope: a.scope });
+      store.requestApproval({ taskId, dispatchId, kind: 'human_permission', action: a.action, scope: a.scope, ttlMinutes: opts.approvalTtlMinutes });
     }
     if (report.status === 'missing') store.audit('report_missing', { taskId, dispatchId });
   } catch (err) {
@@ -291,6 +394,7 @@ export async function executeDispatch(store: ChorusStore, dispatchId: number, op
     const diff = await wt.worktreeDiff(cwd, baseCommit);
     result.diffStat = diff.stat;
     writeFileSync(path.join(logDir, `d${dispatchId}.diff`), diff.patch, 'utf8');
+    let commit: string | null = null;
     if (diff.filesChanged > 0 && outcome === 'succeeded') {
       if (task.gates.length) {
         result.gateResults = await runGates(task.gates, cwd);
@@ -302,6 +406,7 @@ export async function executeDispatch(store: ChorusStore, dispatchId: number, op
       }
       if (outcome === 'succeeded') {
         const sha = await wt.commitAll(cwd, `chorus ${taskId} d${dispatchId}: ${(report.summary || 'changes').slice(0, 72)}`);
+        commit = sha;
         try {
           store.postEntry({
             taskId,
@@ -316,6 +421,17 @@ export async function executeDispatch(store: ChorusStore, dispatchId: number, op
         }
       }
     }
+    store.audit('write_checked', {
+      taskId,
+      dispatchId,
+      detail: {
+        branch: result.branch,
+        filesChanged: diff.filesChanged,
+        diffStat: diff.stat,
+        gates: result.gateResults.map((g) => ({ command: g.command, passed: g.passed, exitCode: g.exitCode, timedOut: g.timedOut, durationMs: g.durationMs ?? null, output: g.outputTail.slice(-1200) })),
+        commit,
+      },
+    });
   }
 
   // ---- 6. 上报（围栏），确认交付后才推进会话游标 ----

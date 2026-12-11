@@ -232,6 +232,21 @@ export interface AuditEvent {
 
 // ---- 交接包 ----
 
+export interface HandoffSoftMemory {
+  id: string;
+  summary: string;
+  content: string;
+  type: string;
+  project: string;
+  trustScore: number;
+  effectiveFrom: string;
+}
+
+export interface HandoffPersona {
+  name: string;
+  body: string;
+}
+
 export interface HandoffInput {
   taskId: string;
   dispatchId: number;
@@ -239,6 +254,10 @@ export interface HandoffInput {
   profile?: string;
   maxTokens?: number;
   workdir: string;
+  /** 可选：自动检索到的相关工作区软记忆（与硬约束严格分离，仅 fresh 模式注入） */
+  softMemories?: HandoffSoftMemory[];
+  /** 可选：该厂商当前激活的人格设定（仅 fresh 模式注入） */
+  persona?: HandoffPersona | null;
 }
 
 export interface HandoffPacket {
@@ -291,6 +310,15 @@ export interface AdapterRunInput {
 
 export type AdapterOutcome = 'completed' | 'failed' | 'timeout' | 'interrupted' | 'start_failed';
 
+// 一次运行的用量，三家口径统一：inputTokens 含缓存命中，outputTokens 含推理
+export interface TokenUsage {
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  // 只有 claude 的 CLI 给费用
+  costUsd: number | null;
+}
+
 export interface AdapterRunResult {
   outcome: AdapterOutcome;
   nativeSessionId: string | null;
@@ -300,6 +328,8 @@ export interface AdapterRunResult {
   exitCode: number | null;
   stderrTail: string;
   pid: number | null;
+  // CLI 输出里没有用量时为 null 或缺省
+  usage?: TokenUsage | null;
 }
 
 export interface AdapterOptions {

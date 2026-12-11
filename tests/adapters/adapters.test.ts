@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AGY_HEADLESS_NOTE } from '../../src/adapters/agy.js';
 import { createAdapter, listAdapters } from '../../src/adapters/index.js';
 import { VENDORS, type AdapterRunInput, type Vendor } from '../../src/core/types.js';
 
@@ -70,7 +71,7 @@ describe.each(VENDORS)('%s', vendor => {
       expect(duration).toMatch(/^[\d.]+s$/);
       expect(parseFloat(duration)).toBeGreaterThan(0);
       expect(parseFloat(duration)).toBeLessThan(5);
-      expect(args).toEqual(['-p', message, '--output-format', 'json', '--mode', mode === 'read' ? 'plan' : 'accept-edits', '--print-timeout', duration, ...extra]);
+      expect(args).toEqual(['-p', AGY_HEADLESS_NOTE + message, '--output-format', 'json', '--mode', mode === 'read' ? 'plan' : 'accept-edits', '--print-timeout', duration, ...extra]);
     }
   });
 
@@ -165,4 +166,23 @@ it('codex write-mode resume adds the new worktree as a writable root (TOML quoti
   expect(tomlString(String.raw`C:\a\d5`)).toBe(String.raw`'C:\a\d5'`);
   // 路径里有单引号时退回双引号，反斜杠要转义
   expect(tomlString(String.raw`C:\o'k`)).toBe(String.raw`"C:\\o'k"`);
+});
+
+describe.each(VENDORS)('%s usage and empty replies', vendor => {
+  it('treats an exit-0 run with an empty reply as failed', async () => {
+    const r = await adapter(vendor, 'empty-reply').run(input());
+    expect(r.outcome).toBe('failed');
+    expect(r.finalText.trim()).toBe('');
+    expect(r.stderrTail).toContain('no output produced');
+  });
+
+  it('reports token usage in one shape (input includes cache hits)', async () => {
+    const r = await adapter(vendor).run(input());
+    const expected = {
+      codex: { inputTokens: 20817, cachedInputTokens: 7552, outputTokens: 5, costUsd: null },
+      agy: { inputTokens: 23300, cachedInputTokens: 0, outputTokens: 22, costUsd: null },
+      claude: { inputTokens: 2 + 24708 + 26145, cachedInputTokens: 26145, outputTokens: 4, costUsd: 0.005205250000000001 },
+    }[vendor];
+    expect(r.usage).toEqual(expected);
+  });
 });

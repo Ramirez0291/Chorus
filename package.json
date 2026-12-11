@@ -1,7 +1,7 @@
 {
   "name": "chorus",
-  "version": "0.1.0",
-  "description": "A thin local state and handoff core for cross-vendor agent collaboration",
+  "version": "0.2.0",
+  "description": "Local-first cross-vendor agent orchestration, per-agent personas, and centralized memory core",
   "license": "AGPL-3.0-only",
   "type": "module",
   "engines": {
@@ -15,10 +15,12 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
     "cli": "tsx src/cli/index.ts",
-    "mcp": "tsx src/mcp/server.ts"
+    "mcp": "tsx src/mcp/server.ts",
+    "desktop": "powershell -NoProfile -ExecutionPolicy Bypass -File desktop/tools/publish.ps1"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "yaml": "^2.9.1",
     "zod": "^3.25.76"
   },
   "devDependencies": {

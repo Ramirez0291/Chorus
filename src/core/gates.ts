@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 
 export interface GateResult {
@@ -6,10 +7,12 @@ export interface GateResult {
   passed: boolean;
   timedOut: boolean;
   outputTail: string;
+  durationMs?: number;
 }
 
 function killTree(pid: number): void {
-  if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+  // 用 System32 里的绝对路径：按裸名会先搜 cwd（worktree），仓库里放个 taskkill.exe 就会被执行
+  if (process.platform === 'win32') spawnSync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
   else {
     try {
       process.kill(-pid, 'SIGKILL');
@@ -49,7 +52,9 @@ function runOne(command: string, cwd: string, timeoutMs: number): Promise<GateRe
 export async function runGates(commands: string[], cwd: string, timeoutMs = 10 * 60_000): Promise<GateResult[]> {
   const results: GateResult[] = [];
   for (const cmd of commands) {
+    const started = Date.now();
     const r = await runOne(cmd, cwd, timeoutMs);
+    r.durationMs = Date.now() - started;
     results.push(r);
     if (!r.passed) break;
   }
