@@ -5,9 +5,10 @@ using Microsoft.UI.Xaml.Controls;
 namespace Chorus.Desktop.Pages;
 
 // 历史：派遣记录（可筛选、往前翻）、用量（按天按厂商）、审计事件流
-internal sealed class HistoryPage : PageBase
+internal sealed partial class HistoryPage : PageBase
 {
     private string _tab;
+    private bool _needsWeekRender;
     private string _vendor = "";
     private string _status = "";
     private int _days = 14;
@@ -16,11 +17,11 @@ internal sealed class HistoryPage : PageBase
     private readonly List<AuditView> _events = new();
     private long? _eventNext;
 
-    public HistoryPage(string tab = "dispatches") : base(tab == "usage" ? "Chorus 派遣用量" : null)
+    public HistoryPage(string tab = "week") : base(tab == "usage" ? "Chorus 派遣用量" : null)
     {
         _tab = tab;
         var bar = new SelectorBar();
-        foreach (var (label, tag) in new[] { ("派遣记录", "dispatches"), ("审计日志", "audit") })
+        foreach (var (label, tag) in new[] { ("一周回顾", "week"), ("协作记录", "recap"), ("项目协作图", "projects"), ("执行记录", "dispatches"), ("审计日志", "audit") })
         {
             var item = new SelectorBarItem { Text = label, Tag = tag };
             bar.Items.Add(item);
@@ -29,6 +30,7 @@ internal sealed class HistoryPage : PageBase
         bar.SelectionChanged += (s, e) =>
         {
             _tab = (string)s.SelectedItem.Tag;
+            _needsWeekRender = true;
             _ = Refresh(force: true);
         };
         HeaderLeft.Children.Add(bar);
@@ -39,6 +41,15 @@ internal sealed class HistoryPage : PageBase
     {
         switch (_tab)
         {
+            case "week":
+                await LoadWeek();
+                break;
+            case "projects":
+                await LoadProjects();
+                break;
+            case "recap":
+                await LoadRecap();
+                break;
             case "usage":
                 await LoadUsage();
                 break;

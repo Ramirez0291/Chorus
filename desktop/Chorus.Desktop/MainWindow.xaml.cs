@@ -55,7 +55,7 @@ public sealed partial class MainWindow : Window
         AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h));
 
         Navigator = new Navigator(PageHost);
-        foreach (var (label, tag) in new[] { ("工作台", "workspace"), ("记忆", "memory"), ("人格", "personas"), ("用量与分配", "usage"), ("历史与审计", "history") })
+        foreach (var (label, tag) in new[] { ("复盘", "history"), ("工作台", "workspace"), ("记忆", "memory"), ("人格", "personas"), ("用量与分配", "usage") })
         {
             var text = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
             var content = new StackPanel { Orientation = Orientation.Horizontal };
@@ -91,7 +91,7 @@ public sealed partial class MainWindow : Window
         ToolTipService.SetToolTip(SettingsButton, "设置");
         StatusButton.Click += (_, _) => GoTo("settings");
 
-        GoTo("workspace");
+        GoTo("history");
 
         // 标题栏里的标签和按钮要能点：把它们的位置从拖动区里挖出来
         Tabs.SizeChanged += (_, _) => UpdateTitleBarRegions();
@@ -247,10 +247,10 @@ public sealed partial class MainWindow : Window
         if (RootPage("workspace") is WorkspacePage wp) wp.SelectTask(taskId);
     }
 
-    public void OpenProjectFlowInWorkspace(string? repoPathOrId, bool openFlow = true)
+    public void OpenProjectFlowInWorkspace(string? repoPathOrId, bool openFlow = true, int? days = null)
     {
         GoTo("workspace");
-        if (RootPage("workspace") is WorkspacePage wp) wp.OpenProjectFlow(repoPathOrId, openFlow);
+        if (RootPage("workspace") is WorkspacePage wp) wp.OpenProjectFlow(repoPathOrId, openFlow, days);
     }
 
     public Task<bool> CaptureFlowCanvasPngAsync(string filePath)

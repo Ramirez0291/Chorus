@@ -133,6 +133,14 @@ public partial class App : Application
                 else
                 {
                     await Task.Delay(6200);
+                    for (var n = 0; n < 50; n++)
+                    {
+                        var pending = new TaskCompletionSource<bool>();
+                        if (UI?.TryEnqueue(() => pending.TrySetResult(Window?.Navigator.Current is Pages.HistoryPage { WeekPending: true })) != true ||
+                            !await pending.Task) break;
+                        await Task.Delay(300);
+                    }
+                    await Task.Delay(250);
                 }
                 UI?.TryEnqueue(async () =>
                 {

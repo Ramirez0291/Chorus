@@ -314,6 +314,15 @@ export class ChorusStore {
   }
 
   // ---------------- 任务 ----------------
+  saveWorkflow<T>(id: string, build: (existing?: string) => T): T {
+    return this.tx(() => {
+      const key = 'workflow:' + id;
+      const row = this.get('SELECT value FROM meta WHERE key=?', key);
+      const plan = build(row ? String(row.value) : undefined);
+      if (!row) this.run('INSERT INTO meta (key,value) VALUES (?,?)', key, JSON.stringify(plan));
+      return plan;
+    });
+  }
 
   createTask(input: CreateTaskInput): Task {
     const title = (input.title ?? '').trim();

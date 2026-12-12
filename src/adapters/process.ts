@@ -103,6 +103,27 @@ async function killTree(pid: number, launched: number, startedBy: number): Promi
     killer.once('close', code => resolve(code === 0));
   });
   if (killed) return;
+  // PowerShell 7 uses .NET's process-tree API, which does not need WMI or
+  // access to system performance counters. Only act on this launch of the PID.
+  const pwsh = resolveBin('pwsh');
+  if (pwsh) {
+    const result = await runProcess({
+      bin: pwsh,
+      args: ['-NoProfile', '-NonInteractive', '-Command', `
+        $ErrorActionPreference = 'Stop'
+        $target = Get-Process -Id ([int]$env:CHORUS_STOP_PID) -ErrorAction Stop
+        try {
+          $born = $target.StartTime.ToUniversalTime().ToFileTimeUtc()
+          if ($born -lt [long]$env:CHORUS_START_TICKS -or $born -gt [long]$env:CHORUS_STARTED_BY_TICKS) { exit 2 }
+          $target.Kill($true)
+          $target.WaitForExit()
+        } finally { $target.Dispose() }
+      `],
+      env: { ...process.env, CHORUS_STOP_PID: String(pid),
+        CHORUS_START_TICKS: windowsTicks(launched), CHORUS_STARTED_BY_TICKS: windowsTicks(startedBy) },
+    });
+    if (!result.spawnError && result.exitCode === 0) return;
+  }
   const fallback = await runProcess({
     bin: join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     args: ['-NoProfile', '-NonInteractive', '-Command', stopDescendants],

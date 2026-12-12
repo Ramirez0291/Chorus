@@ -234,8 +234,11 @@ internal sealed class WorkspacePage : PageBase
 
     public bool HasRenderedFlowGraph => _flowControl?.HasRenderedGraph == true;
 
-    public void OpenProjectFlow(string? repoPathOrProjectId, bool openFlow = true)
+    public void OpenProjectFlow(string? repoPathOrProjectId, bool openFlow = true, int? days = null)
     {
+        if (days.HasValue) _flowDays = days.Value;
+        _flowProjectName = null;
+        _lastFlowGraph = null;
         _explicitFlowPath = repoPathOrProjectId;
         if (!string.IsNullOrWhiteSpace(repoPathOrProjectId))
         {
@@ -578,12 +581,12 @@ internal sealed class WorkspacePage : PageBase
 
         var flowBtn = new Button
         {
-            Content = Ui.H(5, Ui.Icon("\uE9D9", null, 12), new TextBlock { Text = "信息流图", FontSize = 12 }),
+            Content = Ui.H(5, Ui.Icon("\uE9D9", null, 12), new TextBlock { Text = "协作图", FontSize = 12 }),
             Style = Ui.S(_viewMode == ProjectViewMode.Flow ? "TabButtonSelectedStyle" : "TabButtonStyle"),
             Padding = new Thickness(10, 4, 10, 4),
         };
         flowBtn.Click += (_, _) => SetProjectViewMode(ProjectViewMode.Flow);
-        ToolTipService.SetToolTip(flowBtn, "查看该项目的跨厂商会话交织、子代理扇出汇流、产出文件与 Git 合并树");
+        ToolTipService.SetToolTip(flowBtn, "查看 Agent 之间的协作、文件改动和分支合并记录");
 
         return new Border
         {
@@ -838,7 +841,7 @@ internal sealed class WorkspacePage : PageBase
         _centerBody.Children.Add(Ui.Split(
             Ui.V(2,
                 Ui.Text("Chorus 协作工作台", "SubtitleTextBlockStyle", wrap: false),
-                Ui.Caption("统一查看 Chorus 跨端任务与本机 Codex / Claude Code / Antigravity 真实会话，并直接按档位派活。")),
+                Ui.Caption("选择左侧项目，查看会话和协作图。")),
             Ui.H(8, newTaskBtn, InspectorToggleButton())));
 
         // 1. 顶部指标条（融合 Chorus + 本机原生实时态）
@@ -868,7 +871,7 @@ internal sealed class WorkspacePage : PageBase
         var recentSessions = (n?.Sessions ?? []).Take(8).ToList();
         var goUsage = new HyperlinkButton { Content = "完整用量与模型分配 →", Padding = new Thickness(4, 0, 4, 0) };
         goUsage.Click += (_, _) => App.Instance.Window?.GoTo("usage");
-        _centerBody.Children.Add(Ui.SectionHeader("本机最近多 Agent 会话", recentSessions.Count > 0 ? $"最新 {recentSessions.Count} 个（点开可直接升级为 Chorus 协作任务）" : null, goUsage));
+        _centerBody.Children.Add(Ui.SectionHeader("最近会话", recentSessions.Count > 0 ? $"{recentSessions.Count} 个" : null, goUsage));
 
         if (recentSessions.Count == 0)
         {
@@ -1029,7 +1032,7 @@ internal sealed class WorkspacePage : PageBase
 
         var promoteBtn = new Button
         {
-            Content = Ui.H(6, Ui.Icon("\uE710", null, 13), new TextBlock { Text = "以此上下文建 Chorus 任务" }),
+            Content = Ui.H(6, Ui.Icon("\uE710", null, 13), new TextBlock { Text = "用会话标题和目录新建任务" }),
             Style = Ui.S("AccentButtonStyle"),
         };
         promoteBtn.Click += async (_, _) => await OpenNewTaskDialogAsync(
@@ -1105,7 +1108,7 @@ internal sealed class WorkspacePage : PageBase
         var modePicker = UsagePage.Picker("模式", [
             ("只读审查 (read)", "read"),
             ("独立 Worktree 写 (write)", "write"),
-        ], draft.Mode ?? (string.IsNullOrEmpty(task.RepoPath) ? "read" : "write"));
+        ], draft.Mode ?? "read");
         modePicker.HorizontalAlignment = HorizontalAlignment.Stretch;
         modePicker.SelectionChanged += (_, _) => draft.Mode = UsagePage.Selected(modePicker);
 
@@ -1215,7 +1218,7 @@ internal sealed class WorkspacePage : PageBase
         var modePicker = UsagePage.Picker("模式", [
             ("只读审查 (read)", "read"),
             ("独立 Worktree 写 (write)", "write"),
-        ], draft.Mode ?? (string.IsNullOrEmpty(cwd) ? "read" : "write"));
+        ], draft.Mode ?? "read");
         modePicker.HorizontalAlignment = HorizontalAlignment.Stretch;
         modePicker.SelectionChanged += (_, _) => draft.Mode = UsagePage.Selected(modePicker);
 
@@ -1772,43 +1775,65 @@ internal sealed class WorkspacePage : PageBase
         var titleBox = new TextBox { Header = "任务标题", PlaceholderText = "例如：修好窄屏布局与多端额度", Text = defaultTitle ?? "" };
         var goalBox = new TextBox { Header = "任务目标", PlaceholderText = "说明完成标准与边界…", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 72, Text = defaultGoal ?? "" };
         var repoBox = new TextBox { Header = "仓库路径（写任务需要 Git 仓库）", PlaceholderText = "留空则作为纯只读任务", Text = defaultRepo ?? "" };
-        var gateBox = new TextBox { Header = "硬门禁命令（可选，多条用换行分隔）", PlaceholderText = "例如：npm test", AcceptsReturn = true };
-        var dispatchNow = new CheckBox { Content = "创建后立即按「常规档」启动一次派遣", IsChecked = false };
+        var gateBox = new TextBox { Header = "自动检查命令（可选，每行一条）", PlaceholderText = "例如：npm test", AcceptsReturn = true };
+        var dispatchNow = new CheckBox { Content = "创建后立即运行（标准模式）", IsChecked = false };
 
-        var panel = Ui.V(10, titleBox, goalBox, repoBox, gateBox, dispatchNow);
+        var write = new CheckBox { Content = "允许在独立工作区修改文件", IsChecked = false, Visibility = Visibility.Collapsed };
+        var error = Ui.Caption("");
+        var panel = Ui.V(8, titleBox, goalBox, repoBox, gateBox, dispatchNow, write, error);
         panel.MinWidth = 440;
 
         var dialog = new ContentDialog
         {
             Title = "新建 Chorus 协作任务",
-            Content = panel,
+            Content = new ScrollViewer { Content = panel, MaxHeight = 480 },
             PrimaryButtonText = "创建任务",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = window.Content.XamlRoot,
             RequestedTheme = ((FrameworkElement)window.Content).ActualTheme,
         };
-
+        string? taskId = null;
+        var goal = "";
+        var mode = "read";
+        void UpdateButton()
+        {
+            var now = dispatchNow.IsChecked == true;
+            write.Visibility = now ? Visibility.Visible : Visibility.Collapsed;
+            dialog.PrimaryButtonText = !now ? "创建任务" : write.IsChecked == true ? "创建并开始修改" : "创建并只读分析";
+        }
+        dispatchNow.Click += (_, _) => UpdateButton();
+        write.Click += (_, _) => UpdateButton();
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            var title = titleBox.Text.Trim();
+            goal = goalBox.Text.Trim();
+            mode = dispatchNow.IsChecked == true && write.IsChecked == true ? "write" : "read";
+            if (title.Length == 0 || goal.Length == 0 || (mode == "write" && string.IsNullOrWhiteSpace(repoBox.Text)))
+            {
+                error.Text = title.Length == 0 || goal.Length == 0 ? "请填写任务标题和目标。" : "允许修改文件时，请选择 Git 仓库。";
+                args.Cancel = true;
+                return;
+            }
+            var deferral = args.GetDeferral();
+            try
+            {
+                var gates = gateBox.Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var created = await ChorusCli.CreateTaskAsync(title, goal, repoBox.Text.Trim(), gates);
+                taskId = created.Item1;
+                if (taskId is null || created.Item2 is not null)
+                {
+                    args.Cancel = true;
+                    error.Text = created.Item2 ?? "未收到任务编号。";
+                }
+            }
+            catch (Exception ex) { args.Cancel = true; error.Text = ex.Message; }
+            finally { deferral.Complete(); }
+        };
         var result = await dialog.ShowAsync();
-        if (result != ContentDialogResult.Primary) return;
-
-        var title = titleBox.Text.Trim();
-        var goal = goalBox.Text.Trim();
-        if (string.IsNullOrEmpty(title) || string.IsNullOrEmpty(goal))
-        {
-            App.Instance.ShowMessage("信息不完整", "任务标题和任务目标都不能为空。");
-            return;
-        }
-        var gates = gateBox.Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var (taskId, err) = await ChorusCli.CreateTaskAsync(title, goal, repoBox.Text.Trim(), gates);
-        if (err is not null || taskId is null)
-        {
-            App.Instance.ShowMessage("创建任务失败", err ?? "未知错误");
-            return;
-        }
+        if (result != ContentDialogResult.Primary || taskId is null) return;
         if (dispatchNow.IsChecked == true)
         {
-            var mode = string.IsNullOrWhiteSpace(repoBox.Text) ? "read" : "write";
             var (_, dErr) = await ChorusCli.DispatchAsync(taskId, mode: mode, tier: "balanced", instruction: goal);
             if (dErr is not null) App.Instance.ShowMessage("任务已创建，但立即派活失败", dErr);
         }

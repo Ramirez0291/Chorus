@@ -288,6 +288,10 @@ export function buildAgentManagedBlock(params: {
   if (params.includeMcpConventions) {
     sections.push(
       [
+        '## 跨 Agent 协作',
+        '',
+        '用户授权时在当前窗口协调。单次请教用 chorus_task_create 和 chorus_dispatch。并行分工、角色推演或汇总用 chorus_workflow_plan 规划，chorus_workflow_run 启动，chorus_workflow_status 查看并接续。默认只读，不自行合并。收到 Chorus 交接包时只完成本步，不再分派。',
+        '',
         '## 记忆服务使用约定',
         '',
         '- 会话中遇到明确决定、有效做法、踩坑结论、长期偏好时，主动调用 `memory_write` 记下并告知用户“我记下了”。',

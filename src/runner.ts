@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { loadConfig } from './core/config.js';
 import { buildHandoff } from './core/context.js';
@@ -42,6 +43,7 @@ export interface RunnerDeps {
 }
 
 export interface ExecuteOptions {
+  handoffContext?: string;
   instruction?: string;
   timeoutMs?: number;
   maxTokens?: number;
@@ -107,13 +109,9 @@ export async function runDispatch(store: ChorusStore, input: RunDispatchInput, d
 
 // 执行一条已建好的 pending 派遣（CLI 的 --detach 会在后台进程里调用它）
 export async function executeDispatch(store: ChorusStore, dispatchId: number, opts: ExecuteOptions, deps: RunnerDeps): Promise<RunDispatchResult> {
-  const wt = deps.worktree ?? realWorktree;
-  const home = deps.home ?? defaultHome();
-  const log = deps.log ?? (() => {});
   const notes: string[] = [];
   let dispatch = store.getDispatch(dispatchId);
   const taskId = dispatch.taskId;
-  const task = store.getTask(taskId);
   const result: RunDispatchResult = {
     dispatch,
     reused: false,
@@ -125,17 +123,6 @@ export async function executeDispatch(store: ChorusStore, dispatchId: number, op
     diffStat: null,
     notes,
   };
-  const fail = (error: string): RunDispatchResult => {
-    try {
-      result.dispatch = store.reportDispatch(taskId, dispatchId, { outcome: 'failed', error });
-    } catch (err) {
-      if (!isStale(err)) throw err;
-      notes.push('上报失败结果时已被围栏拒绝（派遣已被放弃或替换）');
-      result.dispatch = store.getDispatch(dispatchId);
-    }
-    return result;
-  };
-
   // ---- 0. 先领取（pending → running，记 runner 自己的 pid 供孤儿扫描）。
   // 必须在建 worktree 之前：否则重复启动的第二个 runner 会撞上已存在的 worktree 路径，再把正在跑的派遣报成失败。----
   try {
@@ -149,6 +136,38 @@ export async function executeDispatch(store: ChorusStore, dispatchId: number, op
     throw err;
   }
 
+  try {
+    return await runClaimed(store, dispatch, opts, deps, result);
+  } catch (err) {
+    const current = store.getDispatch(dispatchId);
+    if (current.status === 'running') {
+      const reason = err instanceof Error ? err.message : String(err);
+      result.dispatch = store.markUnknown(taskId, dispatchId, '执行异常，请核对结果：' + reason.slice(0, 800));
+      return result;
+    }
+    if (current.status !== 'abandoned') throw err;
+    result.dispatch = current;
+    return result;
+  }
+}
+
+async function runClaimed(store: ChorusStore, dispatch: Dispatch, opts: ExecuteOptions, deps: RunnerDeps, result: RunDispatchResult): Promise<RunDispatchResult> {
+  const { taskId, dispatchId } = dispatch;
+  const task = store.getTask(taskId);
+  const { notes } = result;
+  const wt = deps.worktree ?? realWorktree;
+  const home = deps.home ?? defaultHome();
+  const log = deps.log ?? (() => {});
+  const fail = (error: string): RunDispatchResult => {
+    try {
+      result.dispatch = store.reportDispatch(taskId, dispatchId, { outcome: 'failed', error });
+    } catch (err) {
+      if (!isStale(err)) throw err;
+      notes.push('上报失败结果时已被围栏拒绝（派遣已被放弃或替换）');
+      result.dispatch = store.getDispatch(dispatchId);
+    }
+    return result;
+  };
   // ---- 1. 工作目录：写任务一律独立 worktree，读任务直接在仓库里只读运行 ----
   let cwd = task.repoPath ? path.resolve(task.repoPath) : process.cwd();
   let baseCommit: string | null = null;
@@ -198,9 +217,10 @@ export async function executeDispatch(store: ChorusStore, dispatchId: number, op
 
   const adapter = deps.adapterFor(dispatch.vendor);
   const runOnce = async (handoff: HandoffPacket): Promise<AdapterRunResult> => {
-    const prompt = opts.instruction?.trim()
-      ? handoff.text.replace('## 硬约束', `## 本次派遣要做的事\n${opts.instruction.trim()}\n\n## 硬约束`)
+    const basePrompt = opts.instruction?.trim()
+      ? handoff.text.replace('## 硬约束', () => `## 本次派遣要做的事\n${opts.instruction!.trim()}\n\n## 硬约束`)
       : handoff.text;
+    const prompt = opts.handoffContext ? basePrompt.replace('# Chorus 交接包', () => '# Chorus 交接包\n\n' + opts.handoffContext) : basePrompt;
     const ac = new AbortController();
     // 别人在外面 abandon 了这次派遣：杀掉 worker，核实进程退出（worker-stop）
     const poll = setInterval(() => {
@@ -373,6 +393,9 @@ export async function executeDispatch(store: ChorusStore, dispatchId: number, op
 
   // ---- 4. 解析回报，结论写上布告板（受围栏保护）----
   const report = parseReport(run.finalText);
+  store.audit('workflow_report', { taskId, dispatchId, detail: {
+    status: report.status, bytes: Buffer.byteLength(run.finalText), sha256: createHash('sha256').update(run.finalText).digest('hex'),
+  } });
   result.report = report;
   const authorName = `${dispatch.vendor}#d${dispatchId}`;
   try {
@@ -398,12 +421,23 @@ export async function executeDispatch(store: ChorusStore, dispatchId: number, op
   let error: string | null = report.status === 'failed' ? report.summary || 'worker 报告失败' : null;
   if (dispatch.mode === 'write' && baseCommit) {
     const diff = await wt.worktreeDiff(cwd, baseCommit);
+    const stopped = () => {
+      result.dispatch = store.getDispatch(dispatchId);
+      return result.dispatch.status !== 'running';
+    };
+    if (stopped()) return result;
     result.diffStat = diff.stat;
     writeFileSync(path.join(logDir, `d${dispatchId}.diff`), diff.patch, 'utf8');
     let commit: string | null = null;
+    if (diff.filesChanged > 0 && outcome === 'succeeded' &&
+        report.status !== 'done') {
+      result.dispatch = store.markUnknown(taskId, dispatchId, '有未确认的改动，已保留在独立工作区。请核对报告和待答问题。');
+      return result;
+    }
     if (diff.filesChanged > 0 && outcome === 'succeeded') {
       if (task.gates.length) {
         result.gateResults = await runGates(task.gates, cwd);
+        if (stopped()) return result;
         const bad = result.gateResults.find((g) => !g.passed);
         if (bad) {
           outcome = 'failed';

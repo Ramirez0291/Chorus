@@ -74,6 +74,32 @@ afterEach(() => {
 });
 
 describe('runner', () => {
+  it('进程清理出错时标为结果未知，不会永远显示运行中', async () => {
+    const { taskId } = store.createTask({ title:'t', goal:'g', repoPath:repo });
+    const adapter = fakeAdapter(() => { throw Error('stop failed'); });
+    const result = await runDispatch(store, {taskId, vendor:'agy', mode:'read'}, {adapterFor: () => adapter, home});
+    expect(result.dispatch).toMatchObject({status:'unknown', error:expect.stringContaining('stop failed')});
+  });
+
+  it.each(['cancel','missing','question'])('写入时 %s 不提交工作区', async scenario => {
+    const {taskId} = store.createTask({ title:'t', goal:'g', repoPath:repo });
+    let committed = false;
+    const adapter = fakeAdapter(() => ({ finalText: scenario === 'missing' ? 'no report' : report({status:scenario === 'cancel' ? 'done' : 'question'}) }));
+    const result = await runDispatch(store, {taskId, vendor:'codex', mode:'write'}, {
+      adapterFor: () => adapter, home,
+      worktree: {
+        isGitRepo: async () => true,
+        createWorktree: async () => ({path:repo,branch:'test',baseCommit:'abc'}),
+        worktreeDiff: async () => {
+          if (scenario === 'cancel') store.abandonDispatch(taskId, store.getTask(taskId).activeDispatchId!);
+          return {stat:'',patch:'',filesChanged:1};
+        },
+        commitAll: async () => { committed = true; return 'sha'; },
+      }
+    });
+    expect(result.dispatch.status).toBe(scenario === 'cancel' ? 'abandoned' : 'unknown');
+    expect(committed).toBe(false);
+  });
   it('读派遣：回报写上布告板、产生通知、确认交付推进游标（自己写的条目不回放）', async () => {
     const task = store.createTask({ title: '审查', goal: '看看 price.css', repoPath: repo });
     store.postEntry({ taskId: task.taskId, kind: 'contract', body: '窄屏下价格必须可见', author: 'rami' });

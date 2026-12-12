@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { effectiveRun, loadConfig, ROUTE_TIERS, selectRoute } from '../core/config.js';
 import { defaultHome } from '../core/db.js';
 import { ChorusStore } from '../core/store.js';
+import { collaborationGuide, key, planSchema, planWorkflow, runSteps, workflowStatus } from '../core/workflow.js';
 import { BOARD_KINDS, VENDORS } from '../core/types.js';
 import { startDetached } from '../detach.js';
 import { wrapWithDataBoundary } from '../memory/shallow.js';
@@ -76,7 +77,23 @@ export function createChorusMcpServer(options: McpOptions = {}): {
     process.env.CHORUS_AGENT?.trim() ||
     process.env.MEM0SYS_AGENT?.trim() ||
     'main-agent';
-  const server = new McpServer({ name: 'chorus', version: '0.2.0' });
+  const server = new McpServer({ name: 'chorus', version: '0.2.0' }, { instructions: collaborationGuide });
+
+  server.registerTool('chorus_workflow_plan', {
+    description: '保存协作计划，不启动执行。workflow_id 取唯一英文短名。steps 按依赖顺序列出 id、role、vendor、goal；after 填前置步骤编号，无依赖的可并行。默认只读。handoff=full 表示交接直接上游的完整最终回复，默认 summary。写入各自独立分支，不自动合并。例：前后端并行，或不同角色推演后由记录员汇总。',
+    inputSchema: planSchema.shape,
+  }, guard((a: z.input<typeof planSchema>) => planWorkflow(store, agentName, a)));
+
+  server.registerTool('chorus_workflow_status', {
+    description: '省略编号列出最近创建的协作计划。指定 workflow_id 查看每个角色的进度、结论、产物、追问和阻塞原因。只启动 ready 步骤，review 需核对报告。不会清除通知。',
+    inputSchema: { workflow_id: key.optional() },
+  }, guard((a: { workflow_id?: string }) => a.workflow_id ? workflowStatus(store, a.workflow_id) :
+    store.db.prepare("SELECT json_extract(value,'$.workflow_id') AS workflow_id, json_extract(value,'$.title') AS title, json_extract(value,'$.createdAt') AS createdAt FROM meta WHERE key GLOB 'workflow:*' ORDER BY createdAt DESC LIMIT 50").all()));
+
+  server.registerTool('chorus_workflow_run', {
+    description: '并行启动指定的就绪步骤，自动附带直接上游的结论和产物引用。重复调用返回已有执行。只在用户授权修改时设 allow_write。传递原文或将当前窗口可见对话放入 context 交给单个步骤时，须先获用户授权并设 allow_context。主 Agent 调 status 后决定何时启动下一批，失败用原任务单独重试。',
+    inputSchema: { workflow_id: key, steps: z.array(key).min(1).max(12), allow_write: z.boolean().optional(), allow_context: z.boolean().optional(), context: z.string().trim().min(1).max(40000).optional() },
+  }, guard((a: { workflow_id: string; steps: string[]; allow_write?: boolean; allow_context?: boolean; context?: string }) => runSteps(store, home, a.workflow_id, a.steps, a.allow_write, undefined, a)));
 
   server.registerTool(
     'chorus_task_create',
@@ -261,6 +278,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
         const memStore = getMemoryStore();
         const payload = memStore.getBootstrapPayload(agentName);
         const sections = [`Agent: ${payload.agent}`];
+        sections.push(collaborationGuide);
         if (payload.personaBody) {
           sections.push(`## Persona (${payload.personaName})\n${payload.personaBody}`);
         }

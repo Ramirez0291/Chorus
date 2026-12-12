@@ -42,10 +42,55 @@ internal sealed class PersonasPage : PageBase
         syncAllBtn.Click += async (_, _) => await RunSyncAsync(removeLegacy: false);
 
         HeaderLeft.Children.Add(Ui.Strong("Agent 人格与全局规则", wrap: false));
-        HeaderLeft.Children.Add(Ui.Caption("为每家 Agent 分配独立角色，Agent 无权自行修改人格", wrap: false));
+        var connect = new Button { Content = "自动配置 MCP" };
+        connect.Click += async (_,_) => await ConnectClients();
+        HeaderRight.Children.Add(connect);
         HeaderRight.Children.Add(openDirBtn);
         HeaderRight.Children.Add(syncAllBtn);
         UpdateHeaderVisibility();
+    }
+
+    private async Task ConnectClients()
+    {
+        try
+        {
+            if (_data?.IsDefaultMemoryHome != true)
+            {
+                ShowBanner(InfoBarSeverity.Informational, "请使用默认数据目录", "自定义目录不会更改客户端设置。");
+                return;
+            }
+            var clients = await Svc.Call<List<string>>("detectedClients");
+            if (clients.Count == 0)
+            {
+                ShowBanner(InfoBarSeverity.Informational, "未找到支持的命令行客户端", "可以用下方的「MCP 接入」查看手动配置方法。");
+                return;
+            }
+            var body = Ui.V(8, Ui.Caption("选择平时发起协作的客户端。Chorus 会调用它们的命令行工具，在当前用户下注册本地 MCP 服务。所选客户端可调用协作和记忆工具。"));
+            var boxes = clients.Select(v => new CheckBox { Content = Fmt.Vendor(v), Tag = v }).ToList();
+            var dialog = new ContentDialog { Title = "连接常用的 Agent", Content = body, XamlRoot = XamlRoot,
+                PrimaryButtonText = "配置所选客户端", IsPrimaryButtonEnabled = false, CloseButtonText = "取消" };
+            foreach (var box in boxes)
+            {
+                body.Children.Add(box);
+                box.Click += (_,_) => dialog.IsPrimaryButtonEnabled = boxes.Any(b => b.IsChecked == true);
+            }
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            var results = new List<string>();
+            bool failed = false;
+            foreach (var box in boxes.Where(b => b.IsChecked == true))
+            {
+                var agent = (string)box.Tag;
+                try
+                {
+                    await Svc.Call<object>("connectClient", new { agent, confirm = true });
+                    results.Add(Fmt.Vendor(agent) + " 已注册。重启客户端并打开新对话验证。");
+                }
+                catch (Exception ex) { failed = true; results.Add(Fmt.Vendor(agent) + " · " + ex.Message); }
+            }
+            await Refresh(force:true);
+            ShowBanner(failed ? InfoBarSeverity.Warning : InfoBarSeverity.Success, "MCP 配置结果", string.Join("\n",results));
+        }
+        catch (Exception ex) { ShowErrorBanner("无法配置客户端",ex); }
     }
 
     protected override async Task Load()
@@ -74,7 +119,7 @@ internal sealed class PersonasPage : PageBase
                 {
                     Severity = InfoBarSeverity.Informational,
                     Title = "当前使用自定义数据目录",
-                    Message = $"为了避免覆盖你的真实全局配置（~/.claude/CLAUDE.md 等），非默认目录默认保护跳过真实指令文件；你仍可自由编辑人格与预览托管块。",
+                    Message = $"可以编辑和预览人格。自动接入和全局指令同步已暂停。",
                     IsOpen = true,
                     IsClosable = false,
                     Margin = new Thickness(0, 0, 0, 4),
@@ -583,7 +628,7 @@ internal sealed class PersonasPage : PageBase
         var g = a.McpSetup;
         var mcpCheck = new CheckBox
         {
-            Content = $"我已完成 {a.DisplayName} 的 Chorus MCP 注册（同步指令块时附带 memory_write / memory_search 使用约定）",
+            Content = $"已连接 {a.DisplayName}，同步时附上协作和记忆工具说明",
             IsChecked = a.Mcp,
         };
 
@@ -598,12 +643,13 @@ internal sealed class PersonasPage : PageBase
             panel.Children.Add(Ui.Code(g.BootstrapPrompt!));
         }
 
+        panel.Children.Add(Ui.Caption("连接后打开新对话，试着问“请列出 Chorus 最近的协作计划”。能返回列表或空列表即表示已连接。"));
         panel.Children.Add(mcpCheck);
         panel.MinWidth = 540;
 
         var dialog = new ContentDialog
         {
-            Title = $"{a.DisplayName} · 一键 MCP 接入指引",
+            Title = $"{a.DisplayName} · 连接 Chorus",
             Content = new ScrollViewer { Content = panel, MaxHeight = 520 },
             PrimaryButtonText = "保存状态",
             CloseButtonText = "关闭",

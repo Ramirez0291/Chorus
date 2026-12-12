@@ -16,6 +16,7 @@ import {
 } from '../memory/schema.js';
 import { MemoryStore } from '../memory/store.js';
 import { agentDisplayName } from '../memory/sync-instructions.js';
+import { detectedClients, registerClient } from './connect.js';
 import type {
   DoctorReportView,
   ImportMemoryReportView,
@@ -378,6 +379,15 @@ export class MemoryBridgeController {
   }
 
   // ---------- 人格与全局规则 ----------
+
+  async connectClient(p: Params) {
+    if (isCustomNonDefaultMemoryHome(this.store.homeDir)) throw Error('自定义目录不会修改全局配置');
+    const agent = detectedClients().find(v => v === p.agent);
+    if (!agent || p.confirm !== true) throw Error('请确认需要连接的本机客户端');
+    await registerClient(agent, this.home);
+    this.store.setAgentBinding(agent, { mcp:true }, { skipSync:true });
+    return { registered:true };
+  }
 
   personasOverview(): PersonasOverviewView {
     this.store.init();

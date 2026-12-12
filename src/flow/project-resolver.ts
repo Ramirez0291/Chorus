@@ -30,6 +30,7 @@ export function relativeTo(root: string, file: string): string | null {
 }
 
 export async function readGit(cwd: string, args: string[]): Promise<string | null> {
+  if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) return null;
   const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' };
   for (const name of Object.keys(env)) {
     if (/^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/i.test(name)) {

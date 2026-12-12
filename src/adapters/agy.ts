@@ -26,6 +26,11 @@ export async function runAgy(input: AdapterRunInput, opts: CliAdapterOptions) {
   // 续会话时把本次工作目录加进工作区：每次写派遣都是新 worktree，原会话只认它当初的目录
   if (input.resumeSessionId) args.push('--add-dir', input.cwd, '--conversation', input.resumeSessionId);
   const proc = await runCli('agy', opts, [...args, ...(opts.extraArgs ?? [])], { ...input, prompt: '' });
+  // The login URL can contain temporary OAuth parameters. Don't copy it or
+  // the language server shutdown log into the task, notifications or recap.
+  if (proc.exitCode !== 0 && /Authentication required\. Please visit the URL to log in/i.test(proc.stderr)) {
+    proc.stderr = '请先在运行 Chorus 的账户中登录 Antigravity CLI（agy），然后重试。';
+  }
   const event = parseObject(proc.stdout);
   if (event) input.onEvent?.({ type: 'result', raw: event });
   // agy 自己先到时，会以退出码 3 和 print timeout 诊断收尾。

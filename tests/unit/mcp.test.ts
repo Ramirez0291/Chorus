@@ -29,6 +29,20 @@ afterEach(async () => {
 });
 
 describe('MCP 服务', () => {
+  it('主窗口能发现协作入口、保存计划并查询进度，未授权时不启动写任务', async () => {
+    expect(client.getInstructions()).toContain('chorus_workflow_plan');
+    const workflow_id = 'review';
+    const saved = await client.callTool({ name: 'chorus_workflow_plan', arguments: {
+      workflow_id, title: '前后端', goal: '共同实现', repo_path: '.',
+      steps: [{id:'api', role:'后端', vendor:'codex', goal:'实现接口', mode:'write'}],
+    }});
+    expect(data<unknown>(saved)).toMatchObject({ coordinator: 'claude-code' });
+    const run = await client.callTool({ name: 'chorus_workflow_run', arguments: { workflow_id, steps: ['api'] } });
+    expect(run.isError).toBe(true);
+    expect(data<unknown>(await client.callTool({ name:'chorus_workflow_status', arguments:{} }))).toMatchObject([{workflow_id}]);
+    const state = await client.callTool({ name:'chorus_workflow_status', arguments:{workflow_id} });
+    expect(data<unknown>(state)).toMatchObject({ steps: [{state:'ready'}] });
+  });
   it('工具齐全；返回内容包在非指令标签里；作者是调用方主窗口', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);

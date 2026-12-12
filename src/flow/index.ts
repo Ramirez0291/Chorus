@@ -1,4 +1,5 @@
 import { homedir } from 'node:os';
+import { weekBounds, weeklyActivity } from './week.js';
 import path from 'node:path';
 import { defaultHome, resolveDbPath } from '../core/db.js';
 import type { ChorusConfig, CommandAction } from '../panel/types.js';
@@ -99,6 +100,22 @@ export class FlowService {
     this.agy = new AgyExtractor(sources?.agy ?? ['antigravity', 'antigravity-cli'].map(name => path.join(userHome, '.gemini', name, 'brain')), this.cache);
     this.codex = new CodexExtractor(sources?.codex ?? ['sessions', 'archived_sessions'].map(name => path.join(userHome, '.codex', name)), this.cache);
     this.commands = new CommandBuilder(detectCliPrefix(this.opts.cliPrefix ?? 'auto'), this.home);
+  }
+
+  private readonly weekSources = new Map<string,string>();
+
+  weekSource(ref: string) {
+    const text = this.weekSources.get(ref);
+    if (!text) throw Error('记录已刷新，请重新选择这一天。');
+    return text;
+  }
+
+  async week(offset = 0) {
+    const now = this.opts.now?.() ?? Date.now();
+    const bounds = weekBounds(now, offset);
+    const result = weeklyActivity(await this.discover(bounds[0]!), bounds, now, this.weekSources);
+    while (this.weekSources.size > 2000) this.weekSources.delete(this.weekSources.keys().next().value!);
+    return result;
   }
 
   async listProjects(opts: { days?: number } = {}): Promise<FlowProjectSummary[]> {

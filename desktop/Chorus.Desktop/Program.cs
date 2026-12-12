@@ -15,7 +15,10 @@ public static class Program
     {
         Args = args;
         WinRT.ComWrappersSupport.InitializeComWrappers();
-        if (RedirectToRunningInstance()) return 0;
+        // Capturing a test home must never forward --screenshot (which exits
+        // after capture) to someone's running desktop instance.
+        var capture = args.Contains("--screenshot") || args.Contains("--flow-screenshot");
+        if (!capture && RedirectToRunningInstance()) return 0;
         Application.Start(p =>
         {
             var context = new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread());

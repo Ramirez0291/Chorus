@@ -11,6 +11,8 @@ import { MemoryBridgeController } from './memory-bridge.js';
 import { NativeUsage } from './native-usage.js';
 import { ProviderQuotas } from './provider-quotas.js';
 import { ReadOnlyDb } from './readonly.js';
+import { recap } from './recap.js';
+import { detectedClients } from './connect.js';
 import type { AttentionItem, NativeUsageView, ProviderQuotasView } from './types.js';
 import { PanelViews } from './views.js';
 
@@ -112,9 +114,18 @@ export async function runBridge(opts: BridgeOptions): Promise<void> {
   };
 
   const snapshot = (rev: string) => ({ rev, serverTime: now().toISOString(), counts: views.counts() });
+  const scans = new Map<number, ReturnType<FlowService['week']>>();
+  const scan = (week: number) => {
+    const running = scans.get(week);
+    if (running) return running;
+    const pending = flowService.week(week).finally(() => scans.delete(week));
+    scans.set(week, pending);
+    return pending;
+  };
 
   const methods = new Map<string, (p: Params) => unknown>([
     ['overview', () => views.overview()],
+    ['recap', p => recap(db, now(), Math.min(90, optInt(p, 'days') ?? 7), Math.min(1000, optInt(p, 'limit') ?? 100))],
     [
       'tasks',
       (p) => {
@@ -227,6 +238,11 @@ export async function runBridge(opts: BridgeOptions): Promise<void> {
       },
     ],
     ['personasOverview', () => memoryCtrl.personasOverview()],
+    ['detectedClients', () => detectedClients()],
+    ['connectClient', p => {
+      if (!isDefaultHome) throw new BadRequest('自定义数据目录无法自动接入');
+      return memoryCtrl.connectClient(p);
+    }],
     ['personaSave', (p) => memoryCtrl.savePersona(p)],
     ['personaCreateFromPreset', (p) => memoryCtrl.createPersonaFromPreset(p)],
     ['personaDuplicate', (p) => memoryCtrl.duplicatePersona(p)],
@@ -238,6 +254,8 @@ export async function runBridge(opts: BridgeOptions): Promise<void> {
     ['doctor', () => memoryCtrl.doctor()],
     // ---- 项目可交互信息流图（只读多源聚合 + 派生缓存 + 脱敏导出） ----
     ['flowProjects', (p) => flowService.listProjects({ days: optInt(p, 'days') ?? 7 })],
+    ['week', p => scan(Math.min(4, optInt(p, 'week') ?? 1) - 1)],
+    ['weekSource', p => flowService.weekSource(optStr(p,'ref') ?? '')],
     [
       'projectFlow',
       (p) => {
