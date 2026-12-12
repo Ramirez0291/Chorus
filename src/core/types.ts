@@ -1,4 +1,4 @@
-// Chorus 共享类型。契约见 SPEC.md；改这里之前先改 SPEC。
+// Chorus 共享类型，是核心数据契约的唯一来源。
 
 export type Vendor = 'codex' | 'agy' | 'claude';
 export const VENDORS: readonly Vendor[] = ['codex', 'agy', 'claude'];

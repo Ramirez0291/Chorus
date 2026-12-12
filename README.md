@@ -5,7 +5,7 @@
 [![Node >= 24](https://img.shields.io/badge/Node-%3E%3D24-339933)]()
 [![SQLite Built-in](https://img.shields.io/badge/SQLite-node%3Asqlite%20FTS5-003B57)]()
 [![Windows Tray App](https://img.shields.io/badge/Desktop-WinUI%203-0078D4)]()
-[![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue)]()
+[![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue)](LICENSE)
 
 ---
 
@@ -229,11 +229,7 @@ node dist/cli/index.js task brief t_xxxxxxxx
 
 ---
 
-## 更多文档与开发
-
-- 为什么做这套东西、对比 Orca / T3 Code 的完整思考：[Chorus-Blog.md](Chorus-Blog.md)
-- 核心数据模型、围栏、游标与交接包契约：[SPEC.md](SPEC.md)
-- 常驻托盘桌面小窗口的设计与 stdio 协议：[DESKTOP.md](DESKTOP.md)
+## 开发
 
 开发与测试：
 
@@ -244,4 +240,4 @@ npm run build        # 编译 dist/
 npm run desktop      # 编译并发布 desktop/publish/Chorus.exe
 ```
 
-许可：AGPL-3.0-only。
+许可：[AGPL-3.0-only](LICENSE)。
