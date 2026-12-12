@@ -838,7 +838,7 @@ internal sealed class WorkspacePage : PageBase
         var newTaskBtn = new Button { Content = Ui.H(6, Ui.Icon("\uE710", null, 13), new TextBlock { Text = "新建协作任务" }), Style = Ui.S("AccentButtonStyle") };
         newTaskBtn.Click += async (_, _) => await OpenNewTaskDialogAsync();
 
-        _centerBody.Children.Add(Ui.Split(
+        _centerBody.Children.Add(Ui.Header(
             Ui.V(2,
                 Ui.Text("Chorus 协作工作台", "SubtitleTextBlockStyle", wrap: false),
                 Ui.Caption("选择左侧项目，查看会话和协作图。")),
@@ -932,7 +932,7 @@ internal sealed class WorkspacePage : PageBase
             actions.Children.Add(closeBtn);
         }
         actions.Children.Add(InspectorToggleButton());
-        _centerBody.Children.Add(Ui.Split(headerLeft, actions));
+        _centerBody.Children.Add(Ui.Header(headerLeft, actions));
 
         // 目标 + 门禁摘要卡片
         var goalLines = Ui.V(6, Ui.Text(t.Goal, null, select: true));
@@ -1001,7 +1001,7 @@ internal sealed class WorkspacePage : PageBase
         var vendorRow = Ui.H(6);
         foreach (var v in vendors) vendorRow.Children.Add(Ui.VendorPill(v));
 
-        _centerBody.Children.Add(Ui.Split(
+        _centerBody.Children.Add(Ui.Header(
             Ui.V(4,
                 Ui.H(10, Ui.Text(wsName, "SubtitleTextBlockStyle", wrap: false), vendorRow),
                 Ui.Caption(cwd ?? "工作区路径未在日志中上报")),
@@ -1049,10 +1049,14 @@ internal sealed class WorkspacePage : PageBase
         }
         actions.Children.Add(InspectorToggleButton());
 
-        _centerBody.Children.Add(Ui.Split(
+        // 会话标题可能是整段交接包（多行长文本）：页头只放首行、最多两行，完整内容放 Tooltip
+        var fullTitle = s.Title is { Length: > 0 } ? s.Title : $"会话 {s.Session}";
+        var titleText = Ui.Text(Fmt.FirstLine(fullTitle, 160), "SubtitleTextBlockStyle", wrap: true, maxLines: 2);
+        ToolTipService.SetToolTip(titleText, fullTitle);
+        _centerBody.Children.Add(Ui.Header(
             Ui.V(4,
                 Ui.H(8, Ui.VendorPill(s.Vendor), s.Active ? Ui.Badge("活跃中", Tone.Success) : Ui.Badge("已静默", Tone.Neutral), Ui.Caption(Fmt.RelativeUnix(s.LastAt), wrap: false)),
-                Ui.Text(s.Title ?? $"会话 {s.Session}", "SubtitleTextBlockStyle", wrap: true)),
+                titleText),
             actions));
 
         var facts = new List<(string, string)>

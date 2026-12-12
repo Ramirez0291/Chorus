@@ -156,6 +156,38 @@ internal static class Ui
         return g;
     }
 
+    /// <summary>页头：标题在左、操作按钮在右；宽度不够让标题至少留 minLeft 时，按钮整体换到标题下方，避免标题被挤成一字一行。</summary>
+    public static Grid Header(UIElement left, FrameworkElement right, double minLeft = 280, double gap = 12)
+    {
+        var g = new Grid { ColumnSpacing = gap, RowSpacing = 0 };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        g.Children.Add(left);
+        g.Children.Add(right);
+
+        bool? stacked = null;
+        void Apply(bool stack)
+        {
+            if (stacked == stack) return;
+            stacked = stack;
+            Grid.SetRow(right, stack ? 1 : 0);
+            Grid.SetColumn(right, stack ? 0 : 1);
+            right.HorizontalAlignment = HorizontalAlignment.Left;
+            right.VerticalAlignment = stack ? VerticalAlignment.Top : VerticalAlignment.Center;
+            g.ColumnSpacing = stack ? 0 : gap;
+            g.RowSpacing = stack ? 10 : 0;
+        }
+        Apply(false);
+        g.SizeChanged += (_, e) =>
+        {
+            right.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            Apply(e.NewSize.Width - right.DesiredSize.Width - gap < minLeft);
+        };
+        return g;
+    }
+
     /// <summary>左边一个图标，右边内容</summary>
     public static Grid WithIcon(UIElement icon, UIElement body, double gap = 12)
     {
