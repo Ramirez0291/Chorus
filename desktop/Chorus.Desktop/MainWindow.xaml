@@ -11,7 +11,7 @@
             <RowDefinition Height="32" />
         </Grid.RowDefinitions>
 
-        <!-- 标题栏：图标、三个核心工作模式、（空白处可拖动）、快捷新建、状态和工具按钮 -->
+        <!-- 标题栏：图标、三个核心工作模式、（空白处可拖动）、状态和工具按钮 -->
         <Grid x:Name="AppTitleBar" Padding="14,0,0,0" BorderBrush="{ThemeResource SurfaceBorderBrush}" BorderThickness="0,0,0,1">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
@@ -26,12 +26,6 @@
             </StackPanel>
             <StackPanel x:Name="Tabs" Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" />
             <StackPanel x:Name="Tools" Grid.Column="3" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center" Margin="0,0,6,0">
-                <Button x:Name="NewTaskButton" Style="{StaticResource TabButtonStyle}" Padding="9,4">
-                    <StackPanel Orientation="Horizontal" Spacing="5">
-                        <FontIcon Glyph="&#xE710;" FontSize="11" VerticalAlignment="Center" />
-                        <TextBlock x:Name="NewTaskLabel" Text="新建任务" FontSize="12" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
                 <Button x:Name="StatusButton" Style="{StaticResource TabButtonStyle}" Padding="8,4">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <Ellipse x:Name="StatusDot" Width="7" Height="7" Style="{StaticResource DotNeutral}" VerticalAlignment="Center" />

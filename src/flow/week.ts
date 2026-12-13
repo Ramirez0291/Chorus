@@ -39,12 +39,16 @@ export function weeklyActivity(projects: WeekProject[], bounds: number[], now: n
         const bucket = day(edit.at);
         if (bucket && !bucket.files.has(edit.path)) {
           bucket.files.add(edit.path);
-          add({ at: edit.at, actor: s.vendor, kind: 'edit', text: edit.path });
+          add({ at: edit.at, actor: s.client ?? s.vendor, kind: 'edit', text: edit.path });
         }
       }
       if (linked.has(s.vendor + ':' + s.id)) continue;
       for (const [turn,t] of s.turns.entries()) {
         const text = t.text.trim();
+        if (s.client) {
+          add({ at: t.at, actor: s.client, kind: 'activity', text });
+          continue;
+        }
         if (!text || /^(?:<[^>]+>|# AGENTS\.md|# Chorus 交接包|\[Request interrupted|\[SUGGESTION MODE)/i.test(text)) continue;
         add({ at: t.at, actor: s.vendor, kind: t.kind === 'human' ? 'request' : 'answer', text, session:s.id, turn });
       }
@@ -66,7 +70,7 @@ export function weeklyActivity(projects: WeekProject[], bounds: number[], now: n
     const days = buckets.map(b => {
       b.events.sort((a,b) => b.at-a.at);
       // Surface the question as well as the outcome, even on very busy days.
-      const featured = ['request','contract','question','approved','denied','failed','succeeded','artifact_ref','milestone','answer','edit']
+      const featured = ['request','contract','question','approved','denied','failed','succeeded','artifact_ref','milestone','answer','activity','edit']
         .map(k => b.events.find(e => e.kind === k)).filter((e): e is Event => !!e);
       const events = [...new Set([...featured,...b.events.slice(0,12)])].slice(0,12)
         .sort((a,b) => b.at-a.at).map(({session,turn,text,...e}) => {

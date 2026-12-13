@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import { activitySchema, recordActivity } from '../core/activity.js';
 import { effectiveRun, loadConfig, ROUTE_TIERS, selectRoute } from '../core/config.js';
 import { defaultHome } from '../core/db.js';
 import { ChorusStore } from '../core/store.js';
@@ -78,6 +79,11 @@ export function createChorusMcpServer(options: McpOptions = {}): {
     process.env.MEM0SYS_AGENT?.trim() ||
     'main-agent';
   const server = new McpServer({ name: 'chorus', version: '0.2.0' }, { instructions: collaborationGuide });
+
+  server.registerTool('chorus_activity', {
+    description: '把 ChatGPT Work 或 Claude Cowork 的项目活动记入本机工作台，无需创建任务。client 为 work 或 cowork，project 为本机项目绝对路径，summary 仅写简短进展，files 只列本次实际改动。首次可省略 session，后续沿用返回值。不要传对话原文或文件内容。',
+    inputSchema: activitySchema.shape,
+  }, guard((a: z.input<typeof activitySchema>) => recordActivity(store, a)));
 
   server.registerTool('chorus_workflow_plan', {
     description: '保存协作计划，不启动执行。workflow_id 取唯一英文短名。steps 按依赖顺序列出 id、role、vendor、goal；after 填前置步骤编号，无依赖的可并行。默认只读。handoff=full 表示交接直接上游的完整最终回复，默认 summary。写入各自独立分支，不自动合并。例：前后端并行，或不同角色推演后由记录员汇总。',

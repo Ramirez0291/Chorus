@@ -323,6 +323,7 @@ export interface UsageEvent extends TokenUsage, NativeUsageModel {
 
 /** Native transcript session with token counts for the requested window. */
 export interface NativeSessionSummary extends NativeTokenCounts, NativeUsageModel {
+  client?: string;
   /** Stable bridge ID in the form `${vendor}:${session}`. */
   id: string;
   session: string;

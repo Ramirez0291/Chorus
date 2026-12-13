@@ -184,7 +184,7 @@ internal sealed partial class HistoryPage
     {
         var label = item.Kind switch
         {
-            "request" => "提问", "answer" => "回复", "edit" => "文件改动", "plan" => "任务",
+            "request" => "提问", "answer" => "回复", "edit" => "文件改动", "plan" => "任务", "activity" => "会话摘要",
             "start" => "开始执行", "succeeded" => "执行结束", "failed" => "执行失败", "abandoned" => "已中止",
             "approval" => "申请审批", "approved" => "已批准", "denied" => "已拒绝",
             "question" => "追问", "milestone" => "进展", "contract" => "任务规则", "artifact_ref" => "成果", _ => "记录",

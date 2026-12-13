@@ -68,13 +68,6 @@ public sealed partial class MainWindow : Window
         }
         _badge.Style = Ui.S("CriticalValueInfoBadgeStyle");
 
-        NewTaskButton.Click += async (_, _) =>
-        {
-            GoTo("workspace");
-            if (RootPage("workspace") is WorkspacePage wp) await wp.OpenNewTaskDialogAsync();
-        };
-        ToolTipService.SetToolTip(NewTaskButton, "新建 Chorus 跨 Agent 协作任务");
-
         RefreshButton.Click += (_, _) =>
         {
             _ = Navigator.Current?.Refresh(force: true);
@@ -169,8 +162,6 @@ public sealed partial class MainWindow : Window
     {
         if (width <= 0) return;
         var narrowTitle = width < 960;
-        NewTaskLabel.Visibility = narrowTitle ? Visibility.Collapsed : Visibility.Visible;
-        NewTaskButton.Padding = narrowTitle ? new Thickness(7, 4, 7, 4) : new Thickness(9, 4, 9, 4);
         StatusText.MaxWidth = narrowTitle ? 80 : 150;
         foreach (var b in _tabs.Values)
             b.Padding = narrowTitle ? new Thickness(8, 5, 8, 5) : new Thickness(11, 5, 11, 5);

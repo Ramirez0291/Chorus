@@ -391,8 +391,8 @@ internal static class Ui
 
     public static string VendorSuffix(string? vendor) => vendor switch
     {
-        "codex" => "Codex",
-        "claude" => "Claude",
+        "codex" or "ChatGPT Work" => "Codex",
+        "claude" or "Claude Cowork" => "Claude",
         "agy" => "Agy",
         _ => "Accent",
     };

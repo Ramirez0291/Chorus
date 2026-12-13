@@ -6,6 +6,9 @@ import { pathToFileURL } from 'node:url';
 import { zstdCompressSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ChorusStore } from '../../src/core/store.js';
+import { recordActivity } from '../../src/core/activity.js';
+import { ReadOnlyDb } from '../../src/panel/readonly.js';
+import { NativeUsage } from '../../src/panel/native-usage.js';
 import { FlowCacheDb, FlowService, ProjectResolver, exportFlowGraph, traceLineage } from '../../src/flow/index.js';
 import { MemoryStore } from '../../src/memory/store.js';
 
@@ -32,6 +35,57 @@ afterEach(() => {
 });
 
 describe('Chorus Flow 引擎：多厂商日志抽取、项目归并、波次聚类、Git 归因与脱敏导出', () => {
+  it('没有原生日志也能按客户端汇总会话，Git 现场独立于上报、历史和导出', async () => {
+    const root = makeTempDir('chorus-activity-');
+    const home = path.join(root, 'home');
+    const project = path.join(root, 'project');
+    mkdirSync(project);
+    git(project, ['init', '-b', 'main']);
+    writeFileSync(path.join(project, 'demo.ts'), 'first');
+    git(project, ['add', 'demo.ts']);
+    git(project, ['commit', '-m', 'init']);
+    writeFileSync(path.join(project, 'demo.ts'), 'second');
+    writeFileSync(path.join(project, '未归属.txt'), 'private');
+    const store = ChorusStore.open({ home });
+    const db = new ReadOnlyDb(path.join(home, 'chorus.db'));
+    const sources = { claude: [], agy: [], codex: [] };
+    const service = new FlowService({ home, sources });
+    try {
+      const before = await service.getProjectFlow({ repoPath: project });
+      expect(before.workingChanges?.total).toBe(2);
+      expect(before.workingChanges?.groups[0].files).toContain('未归属.txt');
+      expect(before.artifacts).toEqual([]);
+      expect(before.stats.sessions).toBe(0);
+      const base = { client: 'work' as const, project, summary: '研究工作台' };
+      const { session } = recordActivity(store, base);
+      recordActivity(store, { ...base, session, summary: '调整标题', files: ['demo.ts', './demo.ts'] });
+      recordActivity(store, { ...base, session, client: 'cowork', summary: '核对改动' });
+      expect(store.listTasks()).toEqual([]);
+      const usage = new NativeUsage(sources);
+      const report = usage.report(new Date(), 7, undefined, db);
+      expect(report.sessions).toHaveLength(2);
+      expect(report.total.requests).toBe(0);
+      const work = usage.report(new Date(), 7, 'codex', db).sessions;
+      expect(work).toMatchObject([{ client: 'ChatGPT Work', cwd: project, title: base.summary }]);
+      const graph = await service.getProjectFlow({ sessionId: work[0].id, days: 7 });
+      expect(graph.stats.sessions).toBe(2);
+      expect(graph.lanes.some(l => l.sublabel === 'Claude Cowork')).toBe(true);
+      expect(graph.nodes.some(n => n.label === '调整标题')).toBe(true);
+      expect(graph.artifacts).toMatchObject([{ relPath: 'demo.ts', editCount: 1, vendors: ['codex'] }]);
+      expect(graph.edges.filter(e => e.kind === 'file_write')).toMatchObject([{ confidence: 'strong' }]);
+      expect(exportFlowGraph(graph, 'json').content).not.toContain('未归属.txt');
+      const today = (await service.week()).projects[0].days.at(-1)!;
+      expect(today.files).toBe(1);
+      expect(today.events).toContainEqual(expect.objectContaining({ actor: 'Claude Cowork', kind: 'activity', text: '核对改动' }));
+      git(project, ['restore', 'demo.ts']);
+      expect((await service.getProjectFlow({ repoPath: project })).workingChanges?.total).toBe(1);
+    } finally {
+      db.close();
+      service.close();
+      store.close();
+    }
+  });
+
   it('能把主仓与 Chorus worktree 归并到同一项目，并精确提取三厂商子代理、波次、记忆共振、诈尸拦截与 Git 合并树', async () => {
     const root = makeTempDir('chorus-flow-e2e-');
     const home = path.join(root, 'chorus-home');

@@ -9,6 +9,7 @@ import type { GitFlow } from './extractors/git.js';
 import type { FlowMemory } from './extractors/memory.js';
 import type { AgentSpawn, ChorusAnchor, NativeSession } from './extractors/types.js';
 import type { ResolvedProject } from './project-resolver.js';
+import { pathKey } from './project-resolver.js';
 import { FLOW_SCHEMA_VERSION } from './types.js';
 import type { FlowActor, FlowArtifactSummary, FlowEdge, FlowLane, FlowNode, FlowNodeStatus, FlowStats, ProjectFlowGraph } from './types.js';
 import { buildWaves } from './waves.js';
@@ -141,11 +142,12 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
     const endedAt = Math.max(session.lastAt, ...matching.map(dispatch => dispatch.finishedAt ?? dispatch.at));
     const id = 'lane:session:' + key;
     const firstHuman = session.turns.find(t => t.kind === 'human')?.text;
+    const title = session.client ? session.turns[0]?.text : firstHuman;
     const taskTitle = first ? taskIndex.get(first.taskId)?.title : undefined;
     const laneTitle = first
       ? `d${first.id} · ${short(taskTitle ?? session.vendor).slice(0, 22)}`
-      : firstHuman ? short(firstHuman).slice(0, 24) : (session.role ?? session.vendor);
-    const laneSub = [session.vendor, session.model ?? first?.model].filter(Boolean).join(' · ');
+      : title ? short(title).slice(0, session.client ? 120 : 24) : (session.role ?? session.vendor);
+    const laneSub = [session.client ?? session.vendor, session.model ?? first?.model].filter(Boolean).join(' · ');
     lanes.set(id, { ...lane(id, 'session', laneTitle, session.vendor, Number.isFinite(startedAt) ? startedAt : endedAt, endedAt),
       vendor: session.vendor, sessionId: session.id, taskId: first?.taskId, dispatchId: first?.id, sublabel: laneSub || null,
       cwd: session.cwd, worktreePath: first?.worktreePath, branch: first?.branch ?? session.branch, model: session.model ?? first?.model,
@@ -153,7 +155,7 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
       active: ACTIVE.has(session.status ?? 'ok') || matching.some(dispatch => ACTIVE.has(flowStatus(dispatch))) });
     if (first) continue;
     const node: FlowNode = { id: 'session:' + key, kind: parent ? 'subagent' : 'session_turn', laneId: id, actor: session.vendor, vendor: session.vendor,
-      label: session.model ?? session.vendor, subtitle: session.role ?? session.branch, at: session.startedAt, endAt: session.finishedAt,
+      label: session.client ?? session.model ?? session.vendor, subtitle: session.client ? '会话摘要 · 主动上报' : session.role ?? session.branch, at: session.startedAt, endAt: session.finishedAt,
       status: session.status ?? 'ok', summary: summary(session.finalText), sessionId: session.id, depth: session.depth ?? (parent ? 1 : 0),
       model: session.model, effort: session.effort, role: session.role, branch: session.branch, ...tokenFields(session.usage) };
     roots.set(key, node);
@@ -429,7 +431,7 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
     }
     if (!links.length && sameProject && memory.at > 0) {
       const writer = sessions
-        .filter(s => !s.parentId && s.startedAt <= memory.at && s.lastAt + 60_000 >= memory.at && (!sourceVendor || sourceVendor === s.vendor))
+        .filter(s => !s.client && !s.parentId && s.startedAt <= memory.at && s.lastAt + 60_000 >= memory.at && (!sourceVendor || sourceVendor === s.vendor))
         .sort((a, b) => Math.abs(memory.at - a.lastAt) - Math.abs(memory.at - b.lastAt))[0];
       const owner = writer ? ownerOf(writer, memory.at) : undefined;
       if (owner) {
@@ -515,7 +517,10 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
       sourcesByArtifact.set(id, writers);
       touched.add(edit.relPath);
       output(source.node.id).artifacts.push(id);
-      edge('file_write', source.node.id, id, edit.at, source.sha ? 'Chorus dispatch diff or linked native file edit' : 'Provider file edit', { weightLines: edit.insertions + edit.deletions });
+      const client = sessionIndex.get(source.node.vendor + ':' + source.node.sessionId)?.client;
+      edge('file_write', source.node.id, id, edit.at, client ? client + ' · 主动上报' :
+        source.sha ? 'Chorus dispatch diff or linked native file edit' : 'Provider file edit',
+        { confidence: client ? 'strong' : 'exact', weightLines: edit.insertions + edit.deletions });
       if (commit && match) edge('file_to_commit', id, commit.id, commit.at, match.exact ? 'Chorus write_checked SHA'
         : `${match.matched}/${match.total} session files matched · ${Math.round(match.delay / 1000)}s to commit · compatible branch`,
       { confidence: match.exact ? 'exact' : 'strong', weightLines: edit.insertions + edit.deletions });
@@ -559,13 +564,28 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
   ordered.push(lane(ARTIFACTS, 'artifacts', 'Artifacts', 'chorus', minAt, maxAt), lane(GIT, 'git', 'Git', 'git', minAt, maxAt));
   ordered.forEach((item, order) => { item.order = order; });
   const stats = summarize(ordered, events, edges, waves.length, git, artifacts);
+  const workingChanges: NonNullable<ProjectFlowGraph['workingChanges']> = { total: 0, groups: [] };
+  // Cap the live preview even when a generated directory is not ignored.
+  let remaining = 200;
+  for (const [dir, paths] of git.dirty) {
+    workingChanges.total += paths.size;
+    if (!paths.size || !remaining) continue;
+    const branch = git.branches.find(b => b.worktreePath && pathKey(b.worktreePath) === dir);
+    const files: string[] = [];
+    for (const file of paths) {
+      files.push(file);
+      if (!--remaining) break;
+    }
+    workingChanges.groups.push({ checkout: branch?.name ?? path.basename(dir), files });
+  }
   return { schemaVersion: FLOW_SCHEMA_VERSION, generatedAt: new Date(now).toISOString(), windowDays: days,
     focusSessionId: input.focusSessionId ?? null, focusTaskId: input.focusTaskId ?? null, timeRange: { minAt, maxAt },
     project: { ...project, baseBranch: git.baseBranch, vendors: VENDORS.filter(vendor => Object.values(stats.byVendor[vendor]).some(Boolean)),
       sessionCount: stats.sessions, subagentCount: stats.subagents, taskCount: chorus.tasks.length, dispatchCount: chorus.dispatches.length,
       activeCount: ordered.filter(item => item.active).length, unmergedBranches: stats.unmergedBranches, totalTokens: stats.totalTokens,
       firstAt: minAt, lastAt: maxAt },
-    lanes: ordered, nodes: events, edges: edges.sort((a, b) => a.at - b.at), waves, artifacts, gitBranches: git.branches, stats, warnings: distinct(warnings) };
+    lanes: ordered, nodes: events, edges: edges.sort((a, b) => a.at - b.at), waves, artifacts, workingChanges,
+    gitBranches: git.branches, stats, warnings: distinct(warnings) };
 }
 
 function summarize(lanes: FlowLane[], nodes: FlowNode[], edges: FlowEdge[], waves: number, git: GitFlow, artifacts: FlowArtifactSummary[]): FlowStats {

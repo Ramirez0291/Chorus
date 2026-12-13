@@ -2,6 +2,8 @@ import { createReadStream } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { readActivities } from '../core/activity.js';
+import type { ReadOnlyDb } from './readonly.js';
 import { VENDORS, type Vendor } from '../core/types.js';
 import { UsageFileEvents, workspace, type UsageFile } from './native-usage-events.js';
 import type { NativeSessionSummary, NativeTokenCounts, NativeUsagePeriod, NativeUsageReport, QuotaWindow, UsageEvent } from './types.js';
@@ -209,7 +211,7 @@ export class NativeUsage {
     return [...quotas.values()].sort((a, b) => a.minutes - b.minutes).slice(0, 6);
   }
 
-  report(now: Date, days: number, vendor?: Vendor): NativeUsageReport {
+  report(now: Date, days: number, vendor?: Vendor, db?: ReadOnlyDb): NativeUsageReport {
     const at = now.getTime();
     const fromDate = new Date(at);
     fromDate.setHours(0, 0, 0, 0);
@@ -271,6 +273,14 @@ export class NativeUsage {
         if (!prev || prev.inputTokens + prev.outputTokens < e.inputTokens + e.outputTokens) events.set(e.id, e);
       }
     }
+    const reported: NativeSessionSummary[] = [];
+    if (db) for (const activity of readActivities(db, since, at)) {
+      if (vendor && vendor !== activity.vendor) continue;
+      reported.push({ ...bucket(), id: activity.vendor + ':' + activity.id, vendor: activity.vendor,
+        session: activity.id, client: activity.client, cwd: activity.cwd, workspace: workspace(activity.cwd),
+        title: activity.entries[0].summary, model: null, effort: null,
+        startedAt: activity.startedAt, lastAt: activity.lastAt, active: false });
+    }
     const ordered = [...events.values()].sort((a, b) => b.at - a.at);
     for (const e of ordered) {
       add(total, e);
@@ -299,7 +309,7 @@ export class NativeUsage {
       daily: [...daily.values()].sort((a, b) => a.date.localeCompare(b.date)),
       observed: { codex: [...observed.codex].sort(), claude: [...observed.claude].sort(), agy: [...observed.agy].sort() },
       quotas: this.getQuotas(at),
-      sessions: [...sessions.values()].map(({ summary }) => summary)
+      sessions: [...sessions.values()].map(({ summary }) => summary).concat(reported)
         .filter(s => s.lastAt >= since)
         .sort((a, b) => b.lastAt - a.lastAt || a.id.localeCompare(b.id)).slice(0, 40)
         .map(s => ({ ...s, workspace: workspace(s.cwd), active: at - s.lastAt <= 10 * 60_000 })),

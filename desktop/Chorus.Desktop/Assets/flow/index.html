@@ -23,6 +23,7 @@
   </div>
   <div class="grow"></div>
   <div id="stats" aria-label="统计"></div>
+  <button type="button" class="tool warn" id="btn-changes" popovertarget="pop-changes" title="查看 Git 工作区当前未提交的文件" hidden></button>
   <button type="button" class="tool warn" id="btn-warn" popovertarget="pop-warn" title="图谱警告" hidden></button>
   <button type="button" class="tool" popovertarget="pop-layers" title="图层与过滤" aria-label="图层与过滤">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 14 5 8 8 2 5ZM2 8l6 3 6-3M2 11l6 3 6-3"/></svg><span>图层与过滤</span>
@@ -62,6 +63,7 @@
   <button type="button" data-format="json">JSON 数据</button>
 </div>
 
+<div id="pop-changes" class="pop" popover="auto" aria-label="当前未提交的文件"></div>
 <div id="pop-warn" class="pop" popover="auto"><h2>图谱警告</h2><ul id="warn-list"></ul></div>
 
 <main id="stage">

@@ -10,6 +10,7 @@ import { startDetached } from '../detach.js';
 import { wrapWithDataBoundary } from '../memory/shallow.js';
 
 export const collaborationGuide = [
+  '在 ChatGPT Work 或 Claude Cowork 中，如用户希望在 Chorus 跟踪项目，可用 chorus_activity 记录当前会话摘要和本轮实际修改的路径，同一会话沿用 session。',
   '在当前对话中协调，普通问题直接回答。仅在用户授权协作后把必要资料交给指定的 Agent，未授权修改时只读。',
   '单次求助用 chorus_task_create + chorus_dispatch。多角色并行、接力或汇总用 chorus_workflow_plan，再用 chorus_workflow_run 启动选定步骤。',
   '用 chorus_workflow_status 查看进展、接续工作或向用户汇报。处理追问、审批和失败后再启动下一步。不要自行合并分支。',

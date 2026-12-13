@@ -59,6 +59,8 @@ export interface ChorusAnchor {
 }
 
 export interface NativeSession {
+  /** Present for client-reported summaries without a local transcript. */
+  client?: string;
   id: string;
   vendor: Vendor;
   sourcePath: string;

@@ -156,7 +156,9 @@ function html(graph: ProjectFlowGraph, assetsDir?: string): string {
 }
 
 export function exportFlowGraph(graph: ProjectFlowGraph, format: FlowExportFormat, opts: { redact?: boolean; assetsDir?: string } = {}): FlowExportResult {
-  const result = opts.redact !== false ? redactGraph(graph) : { graph, redactedSecrets: 0 };
+  // The working tree may include unrelated, untracked files. Keep that list local.
+  const { workingChanges: _, ...snapshot } = graph;
+  const result = opts.redact !== false ? redactGraph(snapshot) : { graph: snapshot, redactedSecrets: 0 };
   const clean = result.graph;
   const name = clean.project.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '').slice(0, 80) || 'project';
   let content: string;

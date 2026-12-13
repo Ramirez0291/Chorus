@@ -1760,6 +1760,19 @@ function renderStats() {
   box.replaceChildren();
   for (const [k, v] of [['会话', s.sessions], ['子代理', s.subagents], ['波次', s.burstWaves], ['跨厂', s.crossVendorDispatches], ['文件', s.filesOutput], ['Commit', s.commitsTotal]]) if (Number.isFinite(v)) box.append(k, el('b', null, fmtNum(v)));
   box.title = `${fmtNum(s.totalTokens)} tok · 待审批 ${num(s.approvalsPending)} · 未合入分支 ${num(s.unmergedBranches)} · 诈尸拦截 ${num(s.staleFenced)}`;
+  const changes = M.g.workingChanges;
+  const button = $('btn-changes'), panel = $('pop-changes');
+  button.hidden = !changes?.total;
+  button.textContent = '未提交 ' + fmtNum(changes?.total || 0);
+  panel.replaceChildren(el('h2', null, '当前 Git 状态 · 仅凭文件变化无法判断修改者'));
+  let shown = 0;
+  for (const group of arr(changes?.groups)) {
+    const list = el('ul');
+    for (const file of arr(group.files)) { list.append(el('li', null, clean(file))); shown++; }
+    panel.append(el('h2', null, clean(group.checkout)), list);
+  }
+  if (shown < changes?.total) panel.append(el('h2', null, '另有 ' + (changes.total - shown) + ' 个文件未列出'));
+  if (!changes?.total && panel.matches(':popover-open')) panel.hidePopover();
   const warns = arr(M.g.warnings).map(clean).filter(Boolean);
   if (M.g.schemaVersion !== 1) warns.unshift(`图谱版本 ${clean(M.g.schemaVersion)} 与本界面（1）不一致，可能显示不全`);
   $('btn-warn').hidden = !warns.length;
@@ -1915,7 +1928,8 @@ function setGraph(g) {
   if (R.on) { if (!M.list.length) setReplay(false); else R.t = atEnd ? M.maxAt : clamp(R.t, M.minAt, M.maxAt); R.x = null; }
   layout();
   renderStats();
-  showEmpty(M.list.length ? '' : '这个项目还没有可画的信息流', '跑一次会话或派遣，回到这里刷新就能看到。');
+  showEmpty(M.list.length ? '' : '暂时没有会话或提交记录', g.workingChanges?.total
+    ? '点击上方「未提交」查看当前文件变化。' : '在常用 Agent 中开始工作后，回到这里刷新。');
   if (!M.list.length) { miniDirty = true; invalidate(); return; }
   if (!same || wasEmpty) { needFit = W < 50; if (!needFit) fitView({ initial: true, instant: true }); }
   else if (anchor && M.V.get(anchor.id)?.vis) { const v = M.V.get(anchor.id); viewAnim = zoom = null; view.x = anchor.sx - v.x * view.k; view.y = anchor.sy - v.y * view.k; }

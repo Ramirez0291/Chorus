@@ -42,6 +42,7 @@ internal sealed class WorkspacePage : PageBase
     private string? _flowProjectId;
     private string? _flowProjectName;
     private string? _flowQueryKey;
+    private long _lastFlowRefresh;
     private string? _flowError;
     private bool _flowLoading;
     private string? _selectedFlowNodeId;
@@ -86,7 +87,7 @@ internal sealed class WorkspacePage : PageBase
     };
     private readonly TextBox _searchBox = new()
     {
-        PlaceholderText = "筛选任务或原生会话…",
+        PlaceholderText = "搜索项目、会话或任务…",
         FontSize = 12,
     };
     private readonly DispatcherTimer _nativeTimer = new() { Interval = TimeSpan.FromSeconds(8) };
@@ -103,25 +104,14 @@ internal sealed class WorkspacePage : PageBase
         leftGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         leftGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        var newTaskSmall = new Button
-        {
-            Content = Ui.Icon("\uE710", null, 13),
-            Style = Ui.S("ToolButtonStyle"),
-            Width = 30,
-            Height = 30,
-        };
-        ToolTipService.SetToolTip(newTaskSmall, "新建 Chorus 协作任务");
-        newTaskSmall.Click += async (_, _) => await OpenNewTaskDialogAsync();
-
         _searchBox.TextChanged += (_, _) =>
         {
             _search = _searchBox.Text.Trim();
             RenderSidebar();
         };
 
-        var leftTop = Ui.Split(_searchBox, newTaskSmall, 6);
-        leftTop.Padding = new Thickness(10, 10, 10, 8);
-        leftGrid.Children.Add(leftTop);
+        _searchBox.Margin = new Thickness(10, 10, 10, 8);
+        leftGrid.Children.Add(_searchBox);
 
         var leftScroll = new ScrollViewer
         {
@@ -386,7 +376,12 @@ internal sealed class WorkspacePage : PageBase
             () => Select(SelectionKind.Home, null));
         _sidebarList.Children.Add(homeRow);
 
-        // 2. Chorus 协作任务组
+        RenderProjectList(q);
+        RenderTaskList(q);
+    }
+
+    private void RenderTaskList(string q)
+    {
         var filterBtn = new HyperlinkButton
         {
             Content = _taskFilter == "open" ? "看全部" : "只看进行中",
@@ -401,12 +396,12 @@ internal sealed class WorkspacePage : PageBase
         _sidebarList.Children.Add(SidebarHeader($"Chorus 任务 ({_tasks.Count})", filterBtn));
 
         var filteredTasks = _tasks.Where(t => Matches(q, t.Title, t.Goal, t.TaskId, t.RepoPath)).ToList();
-        if (filteredTasks.Count == 0)
+        if (filteredTasks.Count == 0 && _tasks.Count > 0)
         {
             _sidebarList.Children.Add(new Border
             {
                 Padding = new Thickness(10, 6, 10, 6),
-                Child = Ui.Caption(_tasks.Count == 0 ? "暂无 Chorus 任务，点右上 + 新建" : "没有匹配的任务"),
+                Child = Ui.Caption("没有匹配的任务"),
             });
         }
         else
@@ -433,19 +428,21 @@ internal sealed class WorkspacePage : PageBase
                     () => Select(SelectionKind.Task, t.TaskId)));
             }
         }
+    }
 
-        // 3. 本机多 Agent 原生会话（按工作区/项目分组，像 Orca 左侧树！）
+    private void RenderProjectList(string q)
+    {
         var sessions = (_native?.Sessions ?? [])
-            .Where(s => Matches(q, s.Workspace, s.Cwd, s.Title, s.Model, s.Vendor))
+            .Where(s => Matches(q, s.Workspace, s.Cwd, s.Title, s.Model, s.Vendor, s.Client))
             .ToList();
-        _sidebarList.Children.Add(SidebarHeader($"本机原生协作 ({sessions.Count})", null));
+        _sidebarList.Children.Add(SidebarHeader($"项目与会话 ({sessions.Count})", null));
 
         if (sessions.Count == 0)
         {
             _sidebarList.Children.Add(new Border
             {
                 Padding = new Thickness(10, 6, 10, 6),
-                Child = Ui.Caption(_native?.Indexing == true ? "正在扫描本机 Codex / Claude / AGY 会话…" : "近 7 天暂无本机原生会话"),
+                Child = Ui.Caption(_native?.Indexing == true ? "正在扫描本机 Codex / Claude / AGY 会话…" : "近 7 天暂无匹配的会话"),
             });
             return;
         }
@@ -476,7 +473,7 @@ internal sealed class WorkspacePage : PageBase
                 var label = !string.IsNullOrWhiteSpace(s.Title)
                     ? s.Title!
                     : $"{Fmt.Vendor(s.Vendor)} · {s.Model ?? "默认模型"}";
-                var meta = Ui.Meta(s.Model ?? Fmt.VendorShort(s.Vendor), s.Active ? "活跃" : Fmt.RelativeUnix(s.LastAt));
+                var meta = Ui.Meta(s.Client ?? s.Model ?? Fmt.VendorShort(s.Vendor), s.Active ? "活跃" : Fmt.RelativeUnix(s.LastAt));
                 var selected = _selKind == SelectionKind.NativeSession && _selId == s.Id;
                 var item = new Button
                 {
@@ -646,7 +643,7 @@ internal sealed class WorkspacePage : PageBase
         if (_selKind == SelectionKind.NativeSession)
         {
             var s = (_native?.Sessions ?? []).FirstOrDefault(x => x.Id == _selId);
-            if (s is not null) return (s.Workspace ?? s.Title ?? "项目信息流", Ui.Meta($"聚焦会话 {Fmt.VendorShort(s.Vendor)}", s.Cwd));
+            if (s is not null) return (s.Workspace ?? s.Title ?? "项目信息流", Ui.Meta($"聚焦会话 {s.Client ?? Fmt.VendorShort(s.Vendor)}", s.Cwd));
         }
         var wsName = _flowProjectName ?? (_selId is not null ? System.IO.Path.GetFileName(_selId.TrimEnd('\\', '/')) : "项目信息流");
         return (string.IsNullOrWhiteSpace(wsName) ? "项目信息流" : wsName, _selId ?? _explicitFlowPath ?? "");
@@ -692,7 +689,9 @@ internal sealed class WorkspacePage : PageBase
         if (!CanShowFlow() || _viewMode != ProjectViewMode.Flow) return;
         if (_flowLoading && !force) return;
         var queryKey = $"{_selKind}:{_selId}:{_explicitFlowPath}:{_flowDays}";
-        if (!force && queryKey == _flowQueryKey && _lastFlowGraph is not null) return;
+        // Worktree changes need not change any session or task metadata.
+        if (!force && queryKey == _flowQueryKey && _lastFlowGraph is not null &&
+            Environment.TickCount64 - _lastFlowRefresh < 30_000) return;
 
         _flowLoading = true;
         _flowError = null;
@@ -704,6 +703,7 @@ internal sealed class WorkspacePage : PageBase
 
             _lastFlowGraph = graph;
             _flowQueryKey = queryKey;
+            _lastFlowRefresh = Environment.TickCount64;
             _flowLoading = false;
             IndexFlowNodes(graph);
             _flowControl?.PushGraphElement(graph);
@@ -835,14 +835,11 @@ internal sealed class WorkspacePage : PageBase
         var o = _overview;
         var n = _native;
 
-        var newTaskBtn = new Button { Content = Ui.H(6, Ui.Icon("\uE710", null, 13), new TextBlock { Text = "新建协作任务" }), Style = Ui.S("AccentButtonStyle") };
-        newTaskBtn.Click += async (_, _) => await OpenNewTaskDialogAsync();
-
         _centerBody.Children.Add(Ui.Header(
             Ui.V(2,
                 Ui.Text("Chorus 协作工作台", "SubtitleTextBlockStyle", wrap: false),
                 Ui.Caption("选择左侧项目，查看会话和协作图。")),
-            Ui.H(8, newTaskBtn, InspectorToggleButton())));
+            InspectorToggleButton()));
 
         // 1. 顶部指标条（融合 Chorus + 本机原生实时态）
         var activeNative = n?.Sessions.Count(s => s.Active) ?? 0;
@@ -875,7 +872,7 @@ internal sealed class WorkspacePage : PageBase
 
         if (recentSessions.Count == 0)
         {
-            _centerBody.Children.Add(Ui.Group(Ui.Row(Ui.Caption("暂未发现近 7 天的本机 Codex / Claude Code / Antigravity 会话日志。"))));
+            _centerBody.Children.Add(Ui.Group(Ui.Row(Ui.Caption("近 7 天没有发现本机会话日志或客户端上报的活动。"))));
         }
         else
         {
@@ -980,16 +977,9 @@ internal sealed class WorkspacePage : PageBase
         var first = sessions.FirstOrDefault();
         var wsName = first?.Workspace ?? wsKey;
         var cwd = sessions.Select(s => s.Cwd).FirstOrDefault(c => !string.IsNullOrEmpty(c));
-        var vendors = sessions.Select(s => s.Vendor).Distinct().ToList();
+        var vendors = sessions.Select(s => s.Client ?? s.Vendor).Distinct().ToList();
 
-        var promoteBtn = new Button
-        {
-            Content = Ui.H(6, Ui.Icon("\uE710", null, 13), new TextBlock { Text = "纳入 Chorus 协作任务" }),
-            Style = Ui.S("AccentButtonStyle"),
-        };
-        promoteBtn.Click += async (_, _) => await OpenNewTaskDialogAsync(defaultTitle: $"{wsName} 跨端协作", defaultRepo: cwd);
-
-        var actions = Ui.H(6, BuildProjectModeToggle(), promoteBtn);
+        var actions = Ui.H(6, BuildProjectModeToggle());
         if (!string.IsNullOrEmpty(cwd))
         {
             var openBtn = new Button { Content = "打开目录" };
@@ -998,27 +988,20 @@ internal sealed class WorkspacePage : PageBase
         }
         actions.Children.Add(InspectorToggleButton());
 
-        var vendorRow = Ui.H(6);
-        foreach (var v in vendors) vendorRow.Children.Add(Ui.VendorPill(v));
-
         _centerBody.Children.Add(Ui.Header(
             Ui.V(4,
-                Ui.H(10, Ui.Text(wsName, "SubtitleTextBlockStyle", wrap: false), vendorRow),
+                Ui.Text(wsName, "SubtitleTextBlockStyle", wrap: false),
                 Ui.Caption(cwd ?? "工作区路径未在日志中上报")),
             actions));
 
         _centerBody.Children.Add(Ui.StatStrip(
-            ("参与 Agent", vendors.Count.ToString(), string.Join(" / ", vendors.Select(Fmt.Vendor)), null),
+            ("参与客户端", vendors.Count.ToString(), string.Join(" / ", vendors.Select(Fmt.Vendor)), null),
             ("活跃会话", sessions.Count(s => s.Active).ToString(), "过去 10 分钟内有活动", sessions.Any(s => s.Active) ? Tone.Success : null),
             ("近 7 天会话", sessions.Count.ToString(), null, null),
             ("累计 Token", Fmt.Tokens(sessions.Sum(s => s.Tokens)), null, null)));
 
-        _centerBody.Children.Add(Ui.SectionHeader("该工作区下的多 Agent 会话", $"{sessions.Count} 条（自动从本机日志聚合）"));
+        _centerBody.Children.Add(Ui.SectionHeader("项目会话", $"{sessions.Count} 条"));
         _centerBody.Children.Add(Ui.Group(sessions.Select(SessionRowCard)));
-
-        // 底部吸底：一键把当前工作区建任务并直接派活！
-        _composerHost.Child = BuildPromoteAndDispatchComposer(wsName, cwd);
-        _composerHost.Visibility = Visibility.Visible;
     }
 
     private void RenderNativeSessionStage(string sessionId)
@@ -1030,17 +1013,7 @@ internal sealed class WorkspacePage : PageBase
             return;
         }
 
-        var promoteBtn = new Button
-        {
-            Content = Ui.H(6, Ui.Icon("\uE710", null, 13), new TextBlock { Text = "用会话标题和目录新建任务" }),
-            Style = Ui.S("AccentButtonStyle"),
-        };
-        promoteBtn.Click += async (_, _) => await OpenNewTaskDialogAsync(
-            defaultTitle: s.Title is { Length: > 0 } ? Fmt.FirstLine(s.Title, 40) : $"{s.Workspace ?? "协作"} 任务",
-            defaultGoal: s.Title ?? "",
-            defaultRepo: s.Cwd);
-
-        var actions = Ui.H(6, BuildProjectModeToggle(), promoteBtn);
+        var actions = Ui.H(6, BuildProjectModeToggle());
         if (!string.IsNullOrEmpty(s.Cwd))
         {
             var openBtn = new Button { Content = "打开目录" };
@@ -1055,18 +1028,18 @@ internal sealed class WorkspacePage : PageBase
         ToolTipService.SetToolTip(titleText, fullTitle);
         _centerBody.Children.Add(Ui.Header(
             Ui.V(4,
-                Ui.H(8, Ui.VendorPill(s.Vendor), s.Active ? Ui.Badge("活跃中", Tone.Success) : Ui.Badge("已静默", Tone.Neutral), Ui.Caption(Fmt.RelativeUnix(s.LastAt), wrap: false)),
+                Ui.H(8, Ui.VendorPill(s.Vendor, s.Client ?? Fmt.Vendor(s.Vendor)), s.Active ? Ui.Badge("活跃中", Tone.Success) : Ui.Badge("已静默", Tone.Neutral), Ui.Caption(Fmt.RelativeUnix(s.LastAt), wrap: false)),
                 titleText),
             actions));
 
         var facts = new List<(string, string)>
         {
-            ("Agent", Fmt.Vendor(s.Vendor)),
-            ("模型 / Effort", Ui.Meta(s.Model ?? "默认", s.Effort ?? "默认")),
+            ("Agent", s.Client ?? Fmt.Vendor(s.Vendor)),
+            s.Client is null ? ("模型 / Effort", Ui.Meta(s.Model ?? "默认", s.Effort ?? "默认")) : ("记录来源", "客户端上报的摘要与改动路径"),
             ("工作区", s.Cwd ?? s.Workspace ?? "未上报"),
             ("会话 ID", s.Session),
             ("时间范围", $"{DateTimeOffset.FromUnixTimeMilliseconds(s.StartedAt).ToLocalTime():MM-dd HH:mm} → {DateTimeOffset.FromUnixTimeMilliseconds(s.LastAt).ToLocalTime():MM-dd HH:mm}"),
-            ("Token 用量", $"总计 {Fmt.Tokens(s.Tokens)}（输入 {Fmt.Tokens(s.InputTokens)} · 缓存 {Fmt.Tokens(s.CachedInputTokens)} · 输出 {Fmt.Tokens(s.OutputTokens)} · {s.Requests:N0} 条）"),
+            ("Token 用量", s.Client is not null ? "未上报" : $"总计 {Fmt.Tokens(s.Tokens)}（输入 {Fmt.Tokens(s.InputTokens)} · 缓存 {Fmt.Tokens(s.CachedInputTokens)} · 输出 {Fmt.Tokens(s.OutputTokens)} · {s.Requests:N0} 条）"),
         };
         _centerBody.Children.Add(Ui.Group(Ui.Row(Ui.KeyValues(facts, 92))));
 
@@ -1081,9 +1054,6 @@ internal sealed class WorkspacePage : PageBase
             _centerBody.Children.Add(Ui.SectionHeader("同一工作区的其他协作会话", $"{peers.Count} 条"));
             _centerBody.Children.Add(Ui.Group(peers.Select(SessionRowCard)));
         }
-
-        _composerHost.Child = BuildPromoteAndDispatchComposer(s.Workspace ?? "工作区", s.Cwd);
-        _composerHost.Visibility = Visibility.Visible;
     }
 
     // ==================== 即时派活台（底部 Composer） ====================
@@ -1199,107 +1169,6 @@ internal sealed class WorkspacePage : PageBase
 
         var inputRow = Ui.Split(instructionBox, sendBtn, 8);
         return hasActive ? Ui.V(8, topRow, inputRow, replaceCheck, status) : Ui.V(8, topRow, inputRow, status);
-    }
-
-    private FrameworkElement BuildPromoteAndDispatchComposer(string wsName, string? cwd)
-    {
-        var draft = DraftFor(_selKind, _selId!);
-        var routeDesc = (string tier) =>
-        {
-            if (_routes?.Routes.TryGetValue(tier, out var r) == true)
-                return $"{Fmt.TierLabel(tier)}档 · {Fmt.VendorShort(r.Vendor)}" + (string.IsNullOrEmpty(r.Model) ? "" : $"/{r.Model}");
-            return $"{Fmt.TierLabel(tier)}档";
-        };
-
-        var targetPicker = UsagePage.Picker("派活档位", [
-            (routeDesc("quick"), "quick"),
-            (routeDesc("balanced"), "balanced"),
-            (routeDesc("deep"), "deep"),
-        ], draft.Target ?? "balanced");
-        targetPicker.HorizontalAlignment = HorizontalAlignment.Stretch;
-        targetPicker.SelectionChanged += (_, _) => draft.Target = UsagePage.Selected(targetPicker);
-
-        var modePicker = UsagePage.Picker("模式", [
-            ("只读审查 (read)", "read"),
-            ("独立 Worktree 写 (write)", "write"),
-        ], draft.Mode ?? "read");
-        modePicker.HorizontalAlignment = HorizontalAlignment.Stretch;
-        modePicker.SelectionChanged += (_, _) => draft.Mode = UsagePage.Selected(modePicker);
-
-        var promptBox = new TextBox
-        {
-            PlaceholderText = $"在 {wsName} 发起跨 Agent 协作：输入任务目标并立即派活…",
-            Text = draft.Instruction,
-        };
-        _composerInput = promptBox;
-        promptBox.TextChanging += (_, _) => draft.Instruction = promptBox.Text;
-
-        var status = Ui.Caption(draft.Status);
-        var launchBtn = new Button
-        {
-            Content = Ui.H(6, Ui.Icon("\uE724", null, 13), new TextBlock { Text = "建任务并派活" }),
-            Style = Ui.S("AccentButtonStyle"),
-            IsEnabled = !draft.Dispatching,
-        };
-
-        launchBtn.Click += async (_, _) =>
-        {
-            if (draft.Dispatching) return;
-            var submitted = promptBox.Text;
-            var goal = submitted.Trim();
-            if (string.IsNullOrEmpty(goal))
-            {
-                status.Text = draft.Status = "先输入要交给 worker 的任务目标。";
-                return;
-            }
-            launchBtn.IsEnabled = false;
-            draft.Dispatching = true;
-            status.Text = draft.Status = "正在创建 Chorus 任务并启动 worker…";
-            var mode = UsagePage.Selected(modePicker);
-            var tier = UsagePage.Selected(targetPicker);
-            try
-            {
-                var title = Fmt.FirstLine(goal, 36);
-                var (taskId, createErr) = await ChorusCli.CreateTaskAsync(title, goal, repoPath: cwd);
-                if (createErr is not null || taskId is null)
-                {
-                    draft.Status = $"建任务失败：{createErr}";
-                    return;
-                }
-                var (_, dispatchErr) = await ChorusCli.DispatchAsync(taskId, mode, tier, instruction: goal);
-                if (draft.Instruction == submitted) draft.Instruction = "";
-                draft.Status = "";
-                Select(SelectionKind.Task, taskId);
-                if (dispatchErr is not null) App.Instance.ShowMessage($"任务已建（{taskId}）", $"派活失败：{dispatchErr}");
-            }
-            catch (Exception ex)
-            {
-                draft.Status = ex.Message;
-            }
-            finally
-            {
-                draft.Dispatching = false;
-                await Refresh(force: true);
-            }
-        };
-
-        var promoteTop = new Grid { ColumnSpacing = 8 };
-        promoteTop.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
-        promoteTop.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        promoteTop.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        promoteTop.Children.Add(targetPicker);
-        Grid.SetColumn(modePicker, 1);
-        promoteTop.Children.Add(modePicker);
-        var repoLabel = Ui.Caption(cwd is null ? "只读任务" : $"仓库：{wsName}", wrap: false);
-        repoLabel.VerticalAlignment = VerticalAlignment.Center;
-        repoLabel.MaxWidth = 140;
-        Grid.SetColumn(repoLabel, 2);
-        promoteTop.Children.Add(repoLabel);
-
-        return Ui.V(8,
-            promoteTop,
-            Ui.Split(promptBox, launchBtn, 8),
-            status);
     }
 
     // ==================== 右侧上下文检查器 ====================
@@ -1456,6 +1325,7 @@ internal sealed class WorkspacePage : PageBase
             _inspectorBody.Children.Add(Ui.Card(Ui.Caption(_flowLoading ? "正在聚合多厂商日志与 Git 提交树…" : "点选左侧画布上的任意节点查看完整血缘与证据。"), new Thickness(12, 10, 12, 10)));
         }
 
+        if (_flowControl?.IsListMode == true) return;
         _inspectorBody.Children.Add(Ui.SectionHeader("画布交互速查", null));
         _inspectorBody.Children.Add(Ui.Card(Ui.V(4,
             Ui.Caption("• 滚轮缩放 / 左键拖拽平移，按 F 适配全图"),
@@ -1698,7 +1568,7 @@ internal sealed class WorkspacePage : PageBase
         }
     }
 
-    // ==================== 卡片组件与新建任务对话框 ====================
+    // ==================== 卡片组件与侧栏 ====================
 
     private FrameworkElement DispatchCard(DispatchView d, bool showTask)
     {
@@ -1761,87 +1631,15 @@ internal sealed class WorkspacePage : PageBase
     {
         var left = Ui.V(3,
             Ui.H(7,
-                Ui.VendorPill(s.Vendor, Fmt.VendorShort(s.Vendor)),
+                Ui.VendorPill(s.Vendor, s.Client ?? Fmt.VendorShort(s.Vendor)),
                 s.Active ? Ui.Badge("活跃", Tone.Success) : null,
                 Ui.Strong(s.Title ?? $"会话 {s.Session[..Math.Min(8, s.Session.Length)]}", wrap: false)),
-            Ui.Caption(Ui.Meta(s.Workspace ?? "未标注工作区", s.Model ?? "默认模型", s.Effort, $"{s.Requests:N0} 条调用"), wrap: false));
+            Ui.Caption(s.Client is null ? Ui.Meta(s.Workspace ?? "未标注工作区", s.Model ?? "默认模型", s.Effort, $"{s.Requests:N0} 条调用")
+                : Ui.Meta(s.Workspace, "客户端上报"), wrap: false));
         var right = Ui.V(2,
-            new TextBlock { Text = Fmt.Tokens(s.Tokens) + " tok", Style = Ui.S("CaptionSecondary"), HorizontalAlignment = HorizontalAlignment.Right },
+            new TextBlock { Text = s.Client is null ? Fmt.Tokens(s.Tokens) + " tok" : "", Style = Ui.S("CaptionSecondary"), HorizontalAlignment = HorizontalAlignment.Right },
             new TextBlock { Text = s.Active ? "刚刚活跃" : Fmt.RelativeUnix(s.LastAt), Style = Ui.S("CaptionTertiary"), HorizontalAlignment = HorizontalAlignment.Right });
         return Ui.Row(Ui.Split(left, Ui.H(10, right, Ui.Chevron())), () => Select(SelectionKind.NativeSession, s.Id));
-    }
-
-    public async Task OpenNewTaskDialogAsync(string? defaultTitle = null, string? defaultGoal = null, string? defaultRepo = null)
-    {
-        var window = App.Instance.Window;
-        if (window is null) return;
-
-        var titleBox = new TextBox { Header = "任务标题", PlaceholderText = "例如：修好窄屏布局与多端额度", Text = defaultTitle ?? "" };
-        var goalBox = new TextBox { Header = "任务目标", PlaceholderText = "说明完成标准与边界…", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 72, Text = defaultGoal ?? "" };
-        var repoBox = new TextBox { Header = "仓库路径（写任务需要 Git 仓库）", PlaceholderText = "留空则作为纯只读任务", Text = defaultRepo ?? "" };
-        var gateBox = new TextBox { Header = "自动检查命令（可选，每行一条）", PlaceholderText = "例如：npm test", AcceptsReturn = true };
-        var dispatchNow = new CheckBox { Content = "创建后立即运行（标准模式）", IsChecked = false };
-
-        var write = new CheckBox { Content = "允许在独立工作区修改文件", IsChecked = false, Visibility = Visibility.Collapsed };
-        var error = Ui.Caption("");
-        var panel = Ui.V(8, titleBox, goalBox, repoBox, gateBox, dispatchNow, write, error);
-        panel.MinWidth = 440;
-
-        var dialog = new ContentDialog
-        {
-            Title = "新建 Chorus 协作任务",
-            Content = new ScrollViewer { Content = panel, MaxHeight = 480 },
-            PrimaryButtonText = "创建任务",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = window.Content.XamlRoot,
-            RequestedTheme = ((FrameworkElement)window.Content).ActualTheme,
-        };
-        string? taskId = null;
-        var goal = "";
-        var mode = "read";
-        void UpdateButton()
-        {
-            var now = dispatchNow.IsChecked == true;
-            write.Visibility = now ? Visibility.Visible : Visibility.Collapsed;
-            dialog.PrimaryButtonText = !now ? "创建任务" : write.IsChecked == true ? "创建并开始修改" : "创建并只读分析";
-        }
-        dispatchNow.Click += (_, _) => UpdateButton();
-        write.Click += (_, _) => UpdateButton();
-        dialog.PrimaryButtonClick += async (_, args) =>
-        {
-            var title = titleBox.Text.Trim();
-            goal = goalBox.Text.Trim();
-            mode = dispatchNow.IsChecked == true && write.IsChecked == true ? "write" : "read";
-            if (title.Length == 0 || goal.Length == 0 || (mode == "write" && string.IsNullOrWhiteSpace(repoBox.Text)))
-            {
-                error.Text = title.Length == 0 || goal.Length == 0 ? "请填写任务标题和目标。" : "允许修改文件时，请选择 Git 仓库。";
-                args.Cancel = true;
-                return;
-            }
-            var deferral = args.GetDeferral();
-            try
-            {
-                var gates = gateBox.Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                var created = await ChorusCli.CreateTaskAsync(title, goal, repoBox.Text.Trim(), gates);
-                taskId = created.Item1;
-                if (taskId is null || created.Item2 is not null)
-                {
-                    args.Cancel = true;
-                    error.Text = created.Item2 ?? "未收到任务编号。";
-                }
-            }
-            catch (Exception ex) { args.Cancel = true; error.Text = ex.Message; }
-            finally { deferral.Complete(); }
-        };
-        var result = await dialog.ShowAsync();
-        if (result != ContentDialogResult.Primary || taskId is null) return;
-        if (dispatchNow.IsChecked == true)
-        {
-            var (_, dErr) = await ChorusCli.DispatchAsync(taskId, mode: mode, tier: "balanced", instruction: goal);
-            if (dErr is not null) App.Instance.ShowMessage("任务已创建，但立即派活失败", dErr);
-        }
-        Select(SelectionKind.Task, taskId);
     }
 
     private static FrameworkElement SidebarHeader(string title, UIElement? right)

@@ -26,6 +26,21 @@
 | 让守塔人和领航员分别推演灯塔熄灭后的行动。两人都回答后，由记录员整理冲突，保留分歧。 | 两个角色独立执行，记录员接收双方结论 |
 | 昨天灯塔那组角色讨论到哪里了？ | 查询计划和各步结果，列出仍需决定的事项 |
 
+### 在 ChatGPT Work 和 Claude Cowork 里工作
+
+在常用客户端发起工作。Chorus 窗口用来回看会话、检查改动、处理审批和继续已有任务。没有本机会话日志时，Chorus 无法自动读取聊天记录。可在已连接 Chorus 的客户端说「用 Chorus 记录这次项目进展和本轮改过的文件，不要创建任务」。客户端调用 `chorus_activity`，提供 `client`（`work` 或 `cowork`）、`project`（宿主机项目的绝对路径）、`summary`（最多 240 字）和可选的 `files`（本次实际改过的项目内路径）。同一对话后续沿用第一次返回的 `session`。
+
+能运行本地命令的客户端也可以在项目目录执行：
+
+```sh
+chorus activity work --summary "简化工作台标题栏" --ref desktop/Chorus.Desktop/MainWindow.xaml
+chorus activity cowork --summary "复核窄屏布局" --session review-01
+```
+
+Work 默认使用当前环境提供的 `CODEX_THREAD_ID`。没有会话编号时会生成并返回一个。上报和桌面应用须使用同一个 Chorus 数据目录。摘要和路径会保存在本机数据库，显示在工作台、协作图和一周回顾里，协作图导出也包含上报记录。请勿传入聊天原文、文件内容或密钥。上报不会产生派遣或 Token 统计。
+
+即使客户端没有上报，打开 Git 项目的协作图也能点「未提交」查看各工作树当前的改动，包括未跟踪文件。清单最多展示 200 个路径，不推断修改人、发生时间或对话内容，不随协作图导出。提交或还原后，对应路径会在下次刷新时从清单消失。
+
 ### 主 Agent 如何接力
 
 单次求助使用 `chorus_task_create` 和 `chorus_dispatch`。多步骤协作时，调用 `chorus_workflow_plan` 保存计划。示例参数如下。

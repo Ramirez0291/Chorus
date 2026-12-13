@@ -184,7 +184,7 @@ export async function runBridge(opts: BridgeOptions): Promise<void> {
         const timeout = new Promise<void>((resolve) => { timer = setTimeout(resolve, 1800); });
         await Promise.race([refreshAll, timeout]).finally(() => clearTimeout(timer));
       }
-      const report = nativeUsage.report(at, Math.min(90, Math.max(1, optInt(p, 'days') ?? 1)), selected);
+      const report = nativeUsage.report(at, Math.min(90, Math.max(1, optInt(p, 'days') ?? 1)), selected, db);
       return { ...report, providerQuotas: providerQuotas.getSummary(report.quotas) };
     }],
     ['providerQuotas', async (p): Promise<ProviderQuotasView> => {

@@ -317,6 +317,8 @@ export interface ProjectFlowGraph {
   edges: FlowEdge[];
   waves: BurstWave[];
   artifacts: FlowArtifactSummary[];
+  /** Current Git status, without attributing the change to a session or timestamp. */
+  workingChanges?: { total: number; groups: { checkout: string; files: string[] }[] };
   gitBranches: FlowGitBranch[];
   stats: FlowStats;
   warnings: string[];

@@ -223,9 +223,7 @@ internal sealed class UsagePage : PageBase
         Add(Ui.SectionHeader("按厂商"));
         if (u.ByVendor.Count == 0)
         {
-            var goWork = new Button { Content = "去工作台发起首次派遣 →" };
-            goWork.Click += (_, _) => App.Instance.Window?.GoTo("workspace");
-            Add(Ui.Group(Ui.Row(Ui.Split(Ui.V(2, Ui.Strong("这段时间还没有 Chorus 派遣记录"), Ui.Caption("在「工作台」新建任务或选择现有项目即可一键按档位派活。")), goWork))));
+            Add(Ui.Group(Ui.Row(Ui.Caption("这段时间没有 Chorus 派遣记录。通过常用 Agent 发起协作后，用量会显示在这里。"))));
         }
         else
         {

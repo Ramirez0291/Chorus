@@ -7,6 +7,7 @@ import { createAdapter, listAdapters } from '../adapters/index.js';
 import { effectiveRun, loadConfig, selectRoute } from '../core/config.js';
 import { buildHandoff } from '../core/context.js';
 import { defaultHome } from '../core/db.js';
+import { recordActivity } from '../core/activity.js';
 import { ChorusStore } from '../core/store.js';
 import { BOARD_KINDS, ChorusError, VENDORS, type BoardKind, type DispatchMode, type Vendor } from '../core/types.js';
 import { readRunSpec, startDetached, type RunSpec } from '../detach.js';
@@ -41,6 +42,8 @@ Agent 人格与全局规则
   chorus rule list | set <slug> --body TEXT [--title T] | delete <slug>
 
 任务与布告板
+  chorus activity work|cowork --summary S [--project DIR] [--session ID] [--ref FILE]...
+                                           仅记录桌面会话进展和改动路径，不启动任务
   chorus task create --title T --goal G [--repo DIR] [--base REF] [--gate CMD]... [--coordinator NAME]
   chorus task list [--status open|done|cancelled]
   chorus task brief <task>                 换窗口接管时看：硬约束、最新进展、未决问题、产物
@@ -70,6 +73,7 @@ const OPTIONS = {
   json: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
   title: { type: 'string' },
+  session: { type: 'string' },
   goal: { type: 'string' },
   repo: { type: 'string' },
   base: { type: 'string' },
@@ -242,6 +246,14 @@ export async function main(argv: string[]): Promise<number> {
   const store = ChorusStore.open({ home });
   try {
     switch (cmd) {
+      case 'activity': {
+        if (sub !== 'work' && sub !== 'cowork') throw new ChorusError('invalid_input', '请指定 work 或 cowork');
+        const report = recordActivity(store, { client: sub, project: path.resolve(values.project ?? '.'),
+          summary: need(values.summary, '--summary'), files: values.ref,
+          session: values.session ?? (sub === 'work' ? process.env.CODEX_THREAD_ID : undefined) });
+        out(values, report, () => report.session);
+        return 0;
+      }
       case 'task': {
         if (sub === 'create') {
           const t = store.createTask({

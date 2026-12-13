@@ -79,31 +79,6 @@ internal static class ChorusCli
         return new CliResult(false, stdout, stderr, msg ?? $"命令失败（退出码 {proc.ExitCode}）");
     }
 
-    public static async Task<(string? TaskId, string? Error)> CreateTaskAsync(
-        string title,
-        string goal,
-        string? repoPath = null,
-        IEnumerable<string>? gates = null,
-        string coordinator = "desktop")
-    {
-        var args = new List<string> { "task", "create", $"--title={title.Trim()}", $"--goal={goal.Trim()}", $"--coordinator={coordinator}" };
-        if (!string.IsNullOrWhiteSpace(repoPath))
-        {
-            args.Add($"--repo={repoPath.Trim()}");
-        }
-        if (gates is not null)
-        {
-            foreach (var g in gates.Where(x => !string.IsNullOrWhiteSpace(x)))
-            {
-                args.Add($"--gate={g.Trim()}");
-            }
-        }
-        var res = await RunAsync(args);
-        if (!res.Ok) return (null, res.ErrorMessage);
-        var id = res.Json?.TryGetProperty("taskId", out var t) == true ? t.GetString() : null;
-        return (id, id is null ? "未返回任务 ID" : null);
-    }
-
     public static async Task<(long? DispatchId, string? Error)> DispatchAsync(
         string taskId,
         string mode,

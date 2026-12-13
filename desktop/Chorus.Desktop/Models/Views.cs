@@ -302,6 +302,7 @@ public sealed class NativeUsageEvent : NativeTokenCounts
 
 public sealed class NativeSessionSummary : NativeTokenCounts
 {
+    public string? Client { get; set; }
     public string Id { get; set; } = "";
     public string Vendor { get; set; } = "";
     public string Session { get; set; } = "";

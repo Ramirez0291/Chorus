@@ -198,7 +198,8 @@ export class FlowService {
     const [claude, agy, codex, chorus] = await Promise.all([
       this.claude.extract(since), this.agy.extract(since), this.codex.extract(since), this.chorus.extract(since, focus.taskId, focus.sessionId),
     ]);
-    const sessions = [...new Map([...claude, ...agy, ...codex].map(session => [keyOf(session), session])).values()];
+    const activities = this.chorus.activities(since, this.opts.now?.() ?? Date.now());
+    const sessions = [...new Map([...claude, ...agy, ...codex, ...activities].map(session => [keyOf(session), session])).values()];
     const sessionByKey = new Map(sessions.map(session => [keyOf(session), session]));
     const sessionParent = new Map<string, string>();
     for (const session of sessions) {

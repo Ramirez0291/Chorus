@@ -29,6 +29,19 @@ afterEach(async () => {
 });
 
 describe('MCP 服务', () => {
+  it('桌面活动可无任务上报，拒绝越界路径与密钥', async () => {
+    const report = (args = {}) => client.callTool({ name: 'chorus_activity', arguments: {
+      client: 'cowork', project: process.cwd(), summary: '简化工作台', ...args,
+    } });
+    const { session } = data<{ session: string }>(await report());
+    expect(session).toBeTruthy();
+    expect(data(await report({ session, files: ['README.md'] }))).toMatchObject({ session, files: 1 });
+    expect((await report({ files: ['../outside'] })).isError).toBe(true);
+    expect((await report({ summary: 'sk-' + 'b'.repeat(30) })).isError).toBe(true);
+    expect(store.listTasks()).toEqual([]);
+    expect(store.db.prepare("SELECT key FROM meta WHERE key GLOB 'activity:*'").all()).toHaveLength(2);
+  });
+
   it('主窗口能发现协作入口、保存计划并查询进度，未授权时不启动写任务', async () => {
     expect(client.getInstructions()).toContain('chorus_workflow_plan');
     const workflow_id = 'review';

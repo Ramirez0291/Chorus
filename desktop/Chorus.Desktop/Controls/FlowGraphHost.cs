@@ -28,6 +28,8 @@ internal sealed class FlowGraphHost : UserControl
     private bool _suspended;
     private bool _disposed;
     private bool _hasGraph;
+    private bool _listMode;
+    private readonly ScrollViewer _list = new();
     private string? _pendingGraphJson;
     private string? _pendingFocusNodeId;
 
@@ -37,6 +39,7 @@ internal sealed class FlowGraphHost : UserControl
     public event Action<string>? ExportRequested;
 
     public bool IsReady => _ready && _core is not null && !_disposed;
+    public bool IsListMode => _listMode;
     public bool HasRenderedGraph => _ready && _hasGraph && !_disposed;
 
     public FlowGraphHost()
@@ -62,7 +65,7 @@ internal sealed class FlowGraphHost : UserControl
 
     public async Task EnsureInitializedAsync()
     {
-        if (_disposed) return;
+        if (_disposed || _listMode) return;
         if (_core is not null)
         {
             if (_suspended) Resume();
@@ -76,7 +79,7 @@ internal sealed class FlowGraphHost : UserControl
             var flowDir = Path.Combine(AppContext.BaseDirectory, "Assets", "flow");
             if (!File.Exists(Path.Combine(flowDir, "index.html")))
             {
-                ShowError($"找不到信息流画布资源：{flowDir}");
+                UseList();
                 return;
             }
 
@@ -100,7 +103,7 @@ internal sealed class FlowGraphHost : UserControl
                 return;
             }
 
-            var core = webView.CoreWebView2;
+            var core = webView.CoreWebView2 ?? throw new InvalidOperationException("WebView2 未能创建画布实例");
             _core = core;
 
             // 禁用浏览器壳默认热键与右键菜单，保持桌面端克制体验
@@ -140,7 +143,7 @@ internal sealed class FlowGraphHost : UserControl
         catch (Exception ex)
         {
             Log.Error("WebView2 信息流画布初始化失败", ex);
-            ShowError($"离线画布初始化失败：{ex.Message}\n\n请确认系统已安装 Microsoft Edge WebView2 Runtime。");
+            UseList();
         }
         finally
         {
@@ -150,6 +153,11 @@ internal sealed class FlowGraphHost : UserControl
 
     public void PushGraphElement(JsonElement graphElement)
     {
+        if (_listMode)
+        {
+            RenderList(graphElement);
+            return;
+        }
         var raw = graphElement.GetRawText();
         PushGraphRawJson(raw);
     }
@@ -347,15 +355,56 @@ internal sealed class FlowGraphHost : UserControl
         }
     }
 
-    private void ShowError(string message)
+    private void UseList()
     {
-        var box = Ui.V(8,
-            Ui.Icon("\uE783", "IconCaution", 24),
-            Ui.Text(message, "CaptionSecondary", wrap: true));
-        box.HorizontalAlignment = HorizontalAlignment.Center;
-        box.VerticalAlignment = VerticalAlignment.Center;
-        box.MaxWidth = 420;
+        if (_disposed) return;
+        _listMode = true;
+        if (_webView is not null)
+        {
+            try { _webView.Close(); } catch { }
+            _root.Children.Remove(_webView);
+            _webView = null;
+            _core = null;
+        }
         _placeholder.Visibility = Visibility.Visible;
-        _placeholder.Child = box;
+        _placeholder.Child = _list;
+        _list.Content = Ui.Caption("画布不可用，正在加载项目活动…");
+        if (_pendingGraphJson is null) return;
+        using var doc = JsonDocument.Parse(_pendingGraphJson);
+        RenderList(doc.RootElement);
+        _pendingGraphJson = null;
+    }
+
+    private void RenderList(JsonElement graph)
+    {
+        var body = Ui.V(8, Ui.Caption("WebView2 画布不可用，已切换到项目活动列表。重启 Chorus 可重试。"));
+        body.Margin = new Thickness(16);
+        if (graph.TryGetProperty("lanes", out var lanes))
+        {
+            var sessions = lanes.EnumerateArray().Where(l => l.GetProperty("kind").GetString() == "session").ToList();
+            body.Children.Add(Ui.SectionHeader("最近会话", sessions.Count > 8 ? $"显示 8 / {sessions.Count}" : $"{sessions.Count} 个"));
+            foreach (var lane in sessions.Take(8))
+            {
+                var title = lane.GetProperty("label").GetString() ?? "";
+                var source = lane.GetProperty("sublabel").GetString();
+                var time = lane.GetProperty("endedAt").GetInt64();
+                body.Children.Add(Ui.Card(Ui.V(3, Ui.Strong(title), Ui.Caption(Ui.Meta(source, Fmt.RelativeUnix(time))))));
+            }
+        }
+        if (graph.TryGetProperty("workingChanges", out var changes) && changes.GetProperty("total").TryGetInt32(out var count) && count > 0)
+        {
+            body.Children.Add(Ui.SectionHeader("未提交", $"{count} 个文件"));
+            body.Children.Add(Ui.Caption("当前 Git 状态，无法仅凭文件变化判断修改者。"));
+            var shown = 0;
+            foreach (var group in changes.GetProperty("groups").EnumerateArray())
+            {
+                var files = group.GetProperty("files").EnumerateArray().Select(f => f.GetString()).ToList();
+                shown += files.Count;
+                body.Children.Add(Ui.Card(Ui.V(6, Ui.Strong(group.GetProperty("checkout").GetString() ?? ""),
+                    Ui.Text(string.Join("\n", files), "CaptionSecondary", select: true))));
+            }
+            if (count > shown) body.Children.Add(Ui.Caption($"另有 {count - shown} 个文件未列出"));
+        }
+        _list.Content = body;
     }
 }

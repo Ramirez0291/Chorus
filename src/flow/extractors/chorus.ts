@@ -3,8 +3,9 @@ import path from 'node:path';
 import { VENDORS } from '../../core/types.js';
 import type { BoardKind, DispatchMode, DispatchStatus, EntryStatus, TokenUsage, Vendor } from '../../core/types.js';
 import { ReadOnlyDb } from '../../panel/readonly.js';
+import { readActivities } from '../../core/activity.js';
 import type { GateView, HandoffView } from '../../panel/types.js';
-import { json, num, obj, records, str, strs, time } from './log-utils.js';
+import { emptySession, json, num, obj, records, str, strs, time } from './log-utils.js';
 import type { Obj } from './log-utils.js';
 import { patchEntries } from './patch.js';
 import type { FileEdit } from './types.js';
@@ -111,6 +112,24 @@ export class ChorusExtractor {
   private readonly db: ReadOnlyDb;
   constructor(private readonly home: string, db?: ReadOnlyDb) {
     this.db = db ?? new ReadOnlyDb(path.join(home, 'chorus.db'));
+  }
+
+  activities(since: number, until: number) {
+    return readActivities(this.db, since, until).map(report => {
+      const session = emptySession(report.vendor, report.id, this.db.dbPath);
+      session.cwd = report.cwd;
+      session.startedAt = report.startedAt;
+      session.lastAt = report.lastAt;
+      session.client = report.client;
+      for (const [i, entry] of report.entries.entries()) {
+        const turnId = 'activity-' + i;
+        session.turns.push({ id: turnId, kind: 'agent', text: entry.summary, at: entry.at });
+        for (const file of entry.files) session.edits.push({ path: file, kind: 'code_file', at: entry.at,
+          turnId, insertions: 0, deletions: 0 });
+        session.finalText = entry.summary;
+      }
+      return session;
+    });
   }
 
   async extract(since = 0, focusTaskId?: string, focusSessionId?: string): Promise<ChorusData> {
