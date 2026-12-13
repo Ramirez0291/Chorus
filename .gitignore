@@ -5,3 +5,4 @@ dist/
 desktop/**/bin/
 desktop/**/obj/
 desktop/publish/
+release/

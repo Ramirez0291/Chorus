@@ -1,0 +1,119 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing git tag to build and release (e.g. v0.2.0-beta.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Package & Publish Windows Release
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Resolve target tag
+        id: meta
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag }}"
+          } else {
+            "${{ github.ref_name }}"
+          }
+          if (-not $tag.StartsWith('v')) {
+            throw "Release tag must start with 'v', got: $tag"
+          }
+          $isPrerelease = if ($tag -match '-') { 'true' } else { 'false' }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build TypeScript core
+        run: npm run build
+
+      - name: Run tests
+        run: npm test
+
+      - name: Package portable Windows x64 archive
+        run: |
+          & desktop/tools/package-release.ps1 `
+            -Version "${{ steps.meta.outputs.tag }}" `
+            -Platform x64 `
+            -OutputDir release `
+            -SkipBuild
+
+      - name: Combine checksums
+        run: |
+          Get-Content release\SHA256SUMS-*.txt | Set-Content -Path release\SHA256SUMS.txt -Encoding ascii
+          Remove-Item release\SHA256SUMS-*.txt
+          Get-ChildItem release
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $isPre = "${{ steps.meta.outputs.prerelease }}" -eq "true"
+          $zip = "release/Chorus-$tag-win-x64.zip"
+          $sums = "release/SHA256SUMS.txt"
+
+          $notesPath = "release/notes.md"
+          $notes = @(
+            "## Chorus $tag",
+            "",
+            "### Quick Start (Windows x64)",
+            '1. Install **Node.js >= 24** (required for the built-in `node:sqlite` runtime).',
+            "2. Download and extract ``Chorus-$tag-win-x64.zip`` to a permanent folder (for example ``C:\Tools\Chorus``).",
+            '3. Launch `Chorus.exe` inside the extracted `Chorus` folder.',
+            '   - First launch may trigger a Windows SmartScreen warning because beta builds are unsigned: click **More info** -> **Run anyway**.',
+            '4. Open **Settings** in the app to pin Chorus to Start Menu, enable launch at startup, and connect your MCP clients (Claude Code / Codex / Antigravity).',
+            "",
+            "> Self-contained .NET 9 & Windows App SDK runtime is bundled — no separate .NET installation required."
+          ) -join "`n"
+          Set-Content -Path $notesPath -Value $notes -Encoding utf8
+
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zip $sums --clobber
+          } else {
+            $args = @('release', 'create', $tag, $zip, $sums, '--title', "Chorus $tag", '--notes-file', $notesPath, '--generate-notes')
+            if ($isPre) { $args += '--prerelease' }
+            & gh @args
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
+          }
