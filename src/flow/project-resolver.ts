@@ -1,9 +1,34 @@
-import { statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { runProcess } from '../adapters/process.js';
 import type { FlowProjectSummary } from './types.js';
 
 export type ResolvedProject = Pick<FlowProjectSummary, 'projectId' | 'name' | 'repoRoot' | 'gitCommonDir' | 'isGitRepo'>;
+
+const realpathCache = new Map<string, string>();
+
+function canonicalPath(value: string): string {
+  const resolved = path.resolve(value);
+  let cursor = resolved;
+  const tail: string[] = [];
+  while (true) {
+    const cached = realpathCache.get(cursor);
+    if (cached) {
+      return tail.length ? path.join(cached, ...tail.reverse()) : cached;
+    }
+    try {
+      const real = realpathSync.native(cursor);
+      if (realpathCache.size >= 2048) realpathCache.clear();
+      realpathCache.set(cursor, real);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) return resolved;
+      tail.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
 
 export function localPath(input: string): string | null {
   if (!input.trim() || input.includes('\0')) return null;
@@ -20,12 +45,12 @@ export function localPath(input: string): string | null {
 }
 
 export function pathKey(value: string): string {
-  const canonical = path.resolve(value);
+  const canonical = canonicalPath(value);
   return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
 }
 
 export function relativeTo(root: string, file: string): string | null {
-  const rel = path.relative(root, file);
+  const rel = path.relative(canonicalPath(root), canonicalPath(file));
   return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? null : rel.split(path.sep).join('/');
 }
 
@@ -45,7 +70,7 @@ export class ProjectResolver {
   private readonly projects = new Map<string, Promise<ResolvedProject>>();
 
   resolve(input: string): Promise<ResolvedProject> {
-    let directory = path.resolve(localPath(input) ?? input);
+    let directory = canonicalPath(localPath(input) ?? input);
     if (statSync(directory, { throwIfNoEntry: false })?.isFile()) directory = path.dirname(directory);
     const key = pathKey(directory);
     const cached = this.projects.get(key);
@@ -61,8 +86,8 @@ export class ProjectResolver {
     if (!top || !common) {
       return { projectId: pathKey(directory), name: path.basename(directory) || directory, repoRoot: null, gitCommonDir: null, isGitRepo: false };
     }
-    const gitCommonDir = path.resolve(directory, common);
-    const worktree = path.resolve(directory, top);
+    const gitCommonDir = canonicalPath(path.resolve(directory, common));
+    const worktree = canonicalPath(path.resolve(directory, top));
     const repoRoot = path.basename(gitCommonDir).toLowerCase() === '.git' ? path.dirname(gitCommonDir) : worktree;
     return { projectId: pathKey(repoRoot), name: path.basename(repoRoot) || repoRoot, repoRoot, gitCommonDir, isGitRepo: true };
   }
