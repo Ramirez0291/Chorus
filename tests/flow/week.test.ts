@@ -27,7 +27,8 @@ it('本地自然日分桶，跨日会话按原时间显示，同日其他 Agent 
   const data = weeklyActivity([project],bounds,now,sources);
   const days = data.projects[0]!.days;
   expect(days[5]!.count).toBe(1);
-  expect(days[6]!.actors).toEqual({claude:2,codex:1});
+  expect(days[6]!.actors).toEqual({claude:1,human:2});
+  expect(days[6]!.events).toContainEqual(expect.objectContaining({actor:'human',via:'codex',kind:'request'}));
   const reply = [...sources.values()].find(t => t.includes('太慢'));
   expect(reply).toContain('为什么改');
   expect(reply).not.toContain('另一条请求');

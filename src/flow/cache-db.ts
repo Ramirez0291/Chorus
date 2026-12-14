@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 5;
 const CREATE_CACHE = `
   CREATE TABLE IF NOT EXISTS native_sessions (
     file_path TEXT PRIMARY KEY,
@@ -80,6 +80,17 @@ export class FlowCacheDb {
       }
       return undefined;
     }
+  }
+
+  // Keep looking for new Git work when the last native session leaves the window.
+  recentRepos(roots: string[], now: number): string[] {
+    return this.use(db => {
+      db.exec('CREATE TABLE IF NOT EXISTS recent_repos (root TEXT PRIMARY KEY, seen INTEGER NOT NULL)');
+      db.prepare('DELETE FROM recent_repos WHERE seen < ?').run(now - 30 * 86_400_000);
+      const remember = db.prepare('INSERT OR REPLACE INTO recent_repos VALUES (?, ?)');
+      for (const root of roots) remember.run(root, now);
+      return db.prepare('SELECT root FROM recent_repos ORDER BY seen DESC, root LIMIT 32').all().map(row => String(row.root));
+    }) ?? [];
   }
 
   async load<T>(file: string, extract: () => Promise<T>): Promise<T> {

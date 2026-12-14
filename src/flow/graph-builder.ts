@@ -67,6 +67,7 @@ function closest<T>(items: T[], at: number, getAt: (item: T) => number): T | und
 }
 
 function pointerMatches(pointer: string, session: NativeSession): boolean {
+  if (session.editsOnly) return false;
   return pointer === session.id || pointer === session.sourcePath
     || pointer.split(/[/:\\#?]/).some(part => part === session.id || part === session.id + '.jsonl');
 }
@@ -136,7 +137,7 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
     const matching = forNative(session);
     const parent = parentsBySession.get(key);
     if (parent && sessionIndex.has(parent) && !matching.length) continue;
-    if (parent && !matching.length) warnings.push(`Parent log unavailable for ${session.vendor} session ${session.id}.`);
+    if (parent && !matching.length && !session.editsOnly) warnings.push(`Parent log unavailable for ${session.vendor} session ${session.id}.`);
     const first = matching[0];
     const startedAt = Math.min(...[session.startedAt, ...matching.map(dispatch => dispatch.startedAt ?? dispatch.at)].filter(at => at > 0), Infinity);
     const endedAt = Math.max(session.lastAt, ...matching.map(dispatch => dispatch.finishedAt ?? dispatch.at));
@@ -284,6 +285,7 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
     }
     const groups = new Map<string, EditSource>();
     for (const edit of session.edits) {
+      if (edit.unconfirmed) continue;
       const node = ownerOf(session, edit.at) ?? root;
       const dispatch = node.kind === 'chorus_dispatch' ? chorus.dispatches.find(item => item.id === node.dispatchId) : undefined;
       const source = groups.get(node.id) ?? { node, edits: [], cwd: session.cwd ?? session.workspacePaths[0] ?? dispatch?.cwd,
@@ -431,7 +433,7 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
     }
     if (!links.length && sameProject && memory.at > 0) {
       const writer = sessions
-        .filter(s => !s.client && !s.parentId && s.startedAt <= memory.at && s.lastAt + 60_000 >= memory.at && (!sourceVendor || sourceVendor === s.vendor))
+        .filter(s => !s.editsOnly && !s.client && !s.parentId && s.startedAt <= memory.at && s.lastAt + 60_000 >= memory.at && (!sourceVendor || sourceVendor === s.vendor))
         .sort((a, b) => Math.abs(memory.at - a.lastAt) - Math.abs(memory.at - b.lastAt))[0];
       const owner = writer ? ownerOf(writer, memory.at) : undefined;
       if (owner) {
@@ -458,11 +460,11 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
   }
 
   const referenced = new Set(chorus.dispatches.flatMap(dispatch => dispatch.commit?.toLowerCase() ?? []));
-  for (const source of writes) {
+  const batches = writes.flatMap(source => {
     const normalized = source.edits.map(edit => normalizeEdit(edit, source, project, git));
-    const match = attribution.match(source, normalized);
-    if (match) referenced.add(match.commit.sha);
-  }
+    return attribution.batches(source,normalized).map(batch => ({ source,...batch }));
+  });
+  for (const {match} of batches) if (match) referenced.add(match.commit.sha);
   const gitCommits = git.commits.filter(commit => commit.at >= since || referenced.has(commit.sha));
   const gitNodes = new Map<string, FlowNode>();
   for (const commit of gitCommits) {
@@ -482,9 +484,7 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
   }
 
   const sourcesByArtifact = new Map<string, Map<string, number>>();
-  for (const source of writes) {
-    const normalized = source.edits.map(edit => normalizeEdit(edit, source, project, git));
-    const match = attribution.match(source, normalized);
+  for (const {source,edits:normalized,match} of batches) {
     const touched = new Set(source.node.filesTouched);
     for (const edit of normalized) {
       const id = 'file:' + edit.key;
@@ -505,7 +505,8 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
       artifact.deletions += edit.deletions;
       if (source.node.vendor) artifact.vendors = distinct([...artifact.vendors, source.node.vendor]);
       if (source.node.sessionId) artifact.sessionIds = distinct([...artifact.sessionIds, source.node.sessionId]);
-      if (source.branch) artifact.branches = distinct([...artifact.branches, source.branch]);
+      const branch = edit.branch ?? source.branch;
+      if (branch) artifact.branches = distinct([...artifact.branches, branch]);
       if (commit?.commitSha) artifact.commitShas = distinct([...artifact.commitShas, commit.commitSha]);
       artifactByKey.set(edit.key, artifact);
       addNode({ id, kind: 'artifact', actor: 'chorus', laneId: ARTIFACTS, at: artifact.firstAt, endAt: artifact.lastAt,
@@ -526,7 +527,7 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
       { confidence: match.exact ? 'exact' : 'strong', weightLines: edit.insertions + edit.deletions });
     }
     source.node.filesTouched = [...touched];
-    source.node.filesChanged ??= touched.size;
+    source.node.filesChanged = Math.max(source.node.filesChanged ?? 0, touched.size);
     if (match?.exact && !normalized.length) edge('file_to_commit', source.node.id, 'commit:' + match.commit.sha, match.commit.at, 'Chorus write_checked SHA');
   }
   for (const [id, sources] of sourcesByArtifact) {

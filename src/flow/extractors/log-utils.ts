@@ -5,9 +5,9 @@ import { zstdDecompressSync } from 'node:zlib';
 import { parseObject } from '../../adapters/process.js';
 import type { Vendor } from '../../core/types.js';
 import type { FlowCacheDb } from '../cache-db.js';
-import { localPath } from '../project-resolver.js';
+import { localPath, pathKey } from '../project-resolver.js';
 import type { FlowNodeStatus } from '../types.js';
-import type { ChorusAnchor, NativeSession } from './types.js';
+import type { ChorusAnchor, FileEdit, NativeSession } from './types.js';
 
 export type Obj = Record<string, unknown>;
 
@@ -78,6 +78,23 @@ export function touch(session: NativeSession, at: number): void {
   if (!at) return;
   if (!session.startedAt || at < session.startedAt) session.startedAt = at;
   session.lastAt = Math.max(session.lastAt, at);
+}
+
+// Within one session a call can write several files and replay its receipts.
+// Prefer the first confirmed timestamp, regardless of transcript order.
+export function uniqueEdits(edits: FileEdit[], cwd: string): FileEdit[] {
+  if (edits.length < 2) return edits;
+  const selected = new Map<string, FileEdit>();
+  for (const edit of edits) {
+    const key = JSON.stringify([edit.callId ?? [edit.turnId, edit.at], pathKey(path.resolve(cwd, edit.path))]);
+    const prior = selected.get(key);
+    if (prior) {
+      const sameStatus = Boolean(prior.unconfirmed) === Boolean(edit.unconfirmed);
+      if (sameStatus ? edit.at >= prior.at : edit.unconfirmed) continue;
+    }
+    selected.set(key, edit);
+  }
+  return [...selected.values()];
 }
 
 export function pathsOf(value: unknown): string[] {

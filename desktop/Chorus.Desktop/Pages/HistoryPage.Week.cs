@@ -18,6 +18,23 @@ internal sealed partial class HistoryPage
         public string Name { get; set; } = "";
         public string Path { get; set; } = "";
         public List<Day> Days { get; set; } = [];
+        public Digest? Digest { get; set; }
+    }
+    private sealed class Digest
+    {
+        public int Files { get; set; }
+        public int Commits { get; set; }
+        public string? GitNotice { get; set; }
+        public List<Source> Outcomes { get; set; } = [];
+        public List<Contribution> Contributors { get; set; } = [];
+        public List<Source> Evidence { get; set; } = [];
+    }
+    private sealed class Contribution
+    {
+        public Source Sample { get; set; } = new();
+        public int Files { get; set; }
+        public bool Reported { get; set; }
+        public List<string> Paths { get; set; } = [];
     }
     private sealed class Day
     {
@@ -31,13 +48,16 @@ internal sealed partial class HistoryPage
         public string? Ref { get; set; }
         public long At { get; set; }
         public string Actor { get; set; } = "";
+        public string? Via { get; set; }
+        public string? Role { get; set; }
         public string Kind { get; set; } = "";
         public string Text { get; set; } = "";
         public long? DispatchId { get; set; }
         public string? TaskId { get; set; }
     }
 
-    private int _week = 1;
+    private int _week; // 0 = 最近三个自然日
+    private bool _openingSource;
     private string? _project;
     private int _day = -1;
     private Week? _loadedWeek;
@@ -59,7 +79,7 @@ internal sealed partial class HistoryPage
         {
             Begin();
             Add(Ui.Card(Ui.H(12, new ProgressRing { IsActive = true, Width = 22, Height = 22 },
-                Ui.Caption("正在整理这七天的本机会话…"))));
+                Ui.Caption("正在整理本机会话和 Git 提交…"))));
         }
         else if (Body.Children.Count == 0 || _needsWeekRender) RenderWeek(_loadedWeek);
         _ = QueryWeek(++_weekRequest, _week, Svc.Home);
@@ -70,7 +90,7 @@ internal sealed partial class HistoryPage
     {
         try
         {
-            var data = await Svc.Call<Week>("week", new { week });
+            var data = await Svc.Call<Week>("week", new { week = Math.Max(1,week), days = week == 0 ? 3 : 7 });
             if (request != _weekRequest || _tab != "week" || week != _week) return;
             if (home != Svc.Home) { _pendingKey = null; await LoadWeek(); return; }
             _weekHome = home;
@@ -93,20 +113,20 @@ internal sealed partial class HistoryPage
         _needsWeekRender = false;
         Begin();
         var dates = data.Dates.Select(LocalTime).ToList();
-        var range = Picker(new[] { ("最近 7 天","1"), ("上一周","2"), ("两周前","3"), ("三周前","4") }, _week.ToString(), value =>
+        var range = Picker(new[] { ("最近 3 天","0"), ("最近 7 天","1"), ("上一周","2"), ("两周前","3"), ("三周前","4") }, _week.ToString(), value =>
         {
             _week = int.Parse(value);
             _day = -1;
             _loadedWeek = null;
             _ = Refresh(force:true);
         });
-        var dateLabel = Ui.Caption($"{dates[0]:M 月 d 日} — {dates[6]:M 月 d 日}");
+        var dateLabel = Ui.Caption($"{dates[0]:M 月 d 日} — {dates[^1]:M 月 d 日}    ·    {data.Projects.Count} 个项目");
         if (data.Projects.Count == 0)
         {
             Add(Ui.H(12,range,dateLabel));
             var setup = new Button { Content = "连接 Agent" };
             setup.Click += (_,_) => App.Instance.Window!.GoTo("personas");
-            Add(Ui.Card(Ui.V(10,Ui.Strong("这七天没有找到会话或任务"),Ui.Caption("可以换一周看看。连接后，你也可以直接在常用的 Agent 里发起协作。"),setup)));
+            Add(Ui.Card(Ui.V(10,Ui.Strong("这段时间没有找到记录"),Ui.Caption("可以换个时间范围。部分客户端需要连接后主动上报，才能在这里看到进展。"),setup)));
             return;
         }
         var p = data.Projects.FirstOrDefault(x => x.Id == _project) ?? data.Projects[0];
@@ -120,12 +140,27 @@ internal sealed partial class HistoryPage
         });
         picker.MaxWidth = 245;
         ToolTipService.SetToolTip(picker,p.Path);
-        var open = new Button { Content = _week == 1 ? "打开协作图" : "查看近 30 天协作图" };
-        open.Click += (_,_) => App.Instance.Window!.OpenProjectFlowInWorkspace(p.Path,days:_week == 1 ? 7 : 30);
+        var open = new Button { Content = _week <= 1 ? "打开协作图" : "查看近 30 天协作图" };
+        open.Click += (_,_) => App.Instance.Window!.OpenProjectFlowInWorkspace(p.Path,days:_week <= 1 ? 7 : 30);
         var connect = new Button { Content = "连接 Agent" };
         connect.Click += (_,_) => App.Instance.Window!.GoTo("personas");
         Add(Ui.Split(Ui.H(10,picker,range),Ui.H(8,connect,open)));
-        Add(dateLabel);
+        if (data.Projects.Count == 1) Add(dateLabel);
+        else
+        {
+            var menu = new MenuFlyout();
+            foreach (var project in data.Projects)
+            {
+                var text = project.Digest?.Outcomes.LastOrDefault()?.Text ?? "查看每日记录";
+                var choice = new MenuFlyoutItem { Text = $"{project.Name}    {text}" };
+                ToolTipService.SetToolTip(choice, project.Path);
+                choice.Click += (_,_) => { _project = project.Id; _day = -1; RenderWeek(data); };
+                menu.Items.Add(choice);
+            }
+            var overview = new DropDownButton { Content = "全部项目进展", Flyout = menu };
+            Add(Ui.H(10,dateLabel,overview));
+        }
+        if (p.Digest is { } digest) RenderDigest(digest);
         var actors = p.Days.SelectMany(d => d.Actors.Keys).Distinct().OrderByDescending(a => p.Days.Sum(d => d.Actors.GetValueOrDefault(a))).ToList();
         var peak = p.Days.Max(d => d.Actors.Values.DefaultIfEmpty(0).Max());
         var grid = new Grid { ColumnSpacing = 5, Margin = new Thickness(0,8,0,0) };
@@ -140,7 +175,7 @@ internal sealed partial class HistoryPage
         }
         labels.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(labels);
-        for (int i = 0; i < 7; i++)
+        for (int i = 0; i < dates.Count; i++)
         {
             var idx = i;
             var date = dates[i];
@@ -177,26 +212,53 @@ internal sealed partial class HistoryPage
         Add(Ui.SectionHeader(dates[_day].ToString("M 月 d 日"),Ui.Meta($"{selected.Count} 条记录",
             selected.Files > 0 ? $"{selected.Files} 个文件有编辑记录" : null, selected.Count > selected.Events.Count ? $"摘录 {selected.Events.Count} 条" : null)));
         if (selected.Count == 0) Add(Ui.Caption("这一天没有记录。"));
-        else Add(Ui.Group(selected.Events.Select(WeekRow)));
+        else Add(Ui.Group(selected.Events.Select(e => WeekRow(e))));
     }
 
-    private FrameworkElement WeekRow(Source item)
+    private void RenderDigest(Digest digest)
+    {
+        var info = Ui.Meta(digest.Commits > 0 ? $"本地分支有 {digest.Commits} 次提交" : null,
+            digest.Files > 0 ? $"{digest.Files} 个文件有编辑或上报记录" : null, digest.GitNotice);
+        Add(Ui.SectionHeader("项目进展", info));
+        if (digest.Outcomes.Count > 0) Add(Ui.Group(digest.Outcomes.Select(e => WeekRow(e,true))));
+        else Add(Ui.Caption("这段时间没有找到成果记录。"));
+        Add(Ui.SectionHeader("参与者与贡献","按来源汇总，提交单独列出"));
+        if (digest.Contributors.Count == 0)
+            Add(Ui.Caption("暂无可核实的参与者。仅凭提交或文件路径无法判断是哪位 Agent 修改的。"));
+        else Add(Ui.Group(digest.Contributors.Select(c =>
+        {
+            var files = c.Files > 1 || (c.Files > 0 && c.Sample.Kind is not ("edit" or "reported"))
+                ? $"{(c.Reported ? "上报" : "编辑")} {c.Files} 个文件    {string.Join(" · ",c.Paths)}{(c.Files > c.Paths.Count ? " …" : "")}"
+                : null;
+            return WeekRow(c.Sample,true,files);
+        })));
+        Add(Ui.SectionHeader("决定与讨论","对话摘录仅供核对，建议可能未被采纳"));
+        if (digest.Evidence.Count == 0) Add(Ui.Caption("没有找到明确的决策依据。"));
+        else Add(Ui.Group(digest.Evidence.Select(e => WeekRow(e,true))));
+        Add(Ui.SectionHeader("每日记录"));
+    }
+
+    private FrameworkElement WeekRow(Source item, bool includeDate = false, string? detail = null)
     {
         var label = item.Kind switch
         {
             "request" => "提问", "answer" => "回复", "edit" => "文件改动", "plan" => "任务", "activity" => "会话摘要",
+            "reported" => "上报文件", "attempt" => "改动未确认", "commit" => "本地提交", "decision" => "工作记忆中的决定",
+            "instruction" => "派遣要求",
             "start" => "开始执行", "succeeded" => "执行结束", "failed" => "执行失败", "abandoned" => "已中止",
             "approval" => "申请审批", "approved" => "已批准", "denied" => "已拒绝",
             "question" => "追问", "milestone" => "进展", "contract" => "任务规则", "artifact_ref" => "成果", _ => "记录",
         };
-        var head = Ui.H(10,Ui.Caption(LocalTime(item.At).ToString("HH:mm")),
-            item.Kind == "request" ? Ui.Caption("你 →") : null,
-            Ui.VendorPill(item.Actor),item.Kind == "request" ? null : Ui.Caption(label));
-        var content = Ui.V(5,head,Ui.Text(item.Text,select:item.TaskId is null && item.Ref is null,maxLines:3));
+        var head = Ui.H(10,Ui.Caption(LocalTime(item.At).ToString(includeDate ? "M/d HH:mm" : "HH:mm")),
+            Ui.VendorPill(item.Actor),Ui.Caption(item.Via is string via ? $"向 {Fmt.Vendor(via)} 提出请求" : Ui.Meta(item.Role,label)));
+        var content = Ui.V(5,head,Ui.Text(item.Text,select:item.TaskId is null && item.Ref is null,maxLines:includeDate ? 2 : 3),
+            detail is null ? null : Ui.Text(detail,"CaptionSecondary",maxLines:2));
         if (item.Ref is string reference)
         {
             return Ui.Row(Ui.Split(content,Ui.Chevron()), async () =>
             {
+                if (_openingSource) return;
+                _openingSource = true;
                 try
                 {
                     var original = await Svc.Call<string>("weekSource",new { @ref = reference });
@@ -209,7 +271,8 @@ internal sealed partial class HistoryPage
                     await dialog.ShowAsync();
                 }
                 catch (Exception ex) { App.Instance.ShowMessage("无法打开这条记录",ex.Message); }
-            },"查看本机会话原文");
+                finally { _openingSource = false; }
+            },"查看本机记录");
         }
         if (item.DispatchId is long dispatch) return Ui.Row(content,()=>Parts.OpenDispatch(dispatch),"查看执行详情");
         if (item.TaskId is string task) return Ui.Row(content,()=>Parts.OpenTask(task),"查看任务");

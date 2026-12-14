@@ -104,16 +104,17 @@ function readCodex(file: string, cache?: FlowCacheDb): Promise<NativeSession> {
     if (type === 'agentmessage' || type === 'assistantmessage') {
       if (phase === 'itemcompleted') response(item.text ?? item.content ?? item.message, at, str(item.id) ?? 'assistant:' + sequence);
     }
-    if (type === 'filechange' && phase === 'itemcompleted' && statusOf(item.status) !== 'failed') {
+    if (type === 'filechange' && phase === 'itemcompleted') {
       const id = str(item.call_id ?? item.callId ?? item.id);
       if (id) editsByTool.add(id);
+      if (item.status != null && statusOf(item.status) !== 'ok') return;
       const changes = Array.isArray(item.changes)
         ? records(item.changes).map(change => [str(change.path) ?? '', change] as const) : Object.entries(obj(item.changes));
       for (const [filePath, value] of changes) {
         const change = obj(value);
         if (!filePath) continue;
         const counts = diffLines(str(change.unified_diff ?? change.unifiedDiff ?? change.diff) ?? '');
-        drafts.push({ path: filePath, at, turnId, ...counts, kind: 'code_file' });
+        drafts.push({ path: filePath, at, turnId, callId: id, ...counts, kind: 'code_file' });
       }
     }
     if (type === 'subagentactivity') {
@@ -200,8 +201,12 @@ function readCodex(file: string, cache?: FlowCacheDb): Promise<NativeSession> {
         const call = calls.get(id);
         if (call) {
           call.output = toolOutput(payload.output);
+          if (call.name === 'apply_patch' && !Object.keys(call.output).length) call.output.output = textOf(payload.output);
           call.outputAt = at;
-          call.failed = payload.is_error === true || /(?:^|\n)(?:Process exited with code [1-9]|apply_patch verification failed)/i.test(textOf(payload.output));
+          const exitCode = num(call.output.exit_code ?? obj(call.output.metadata).exit_code);
+          call.failed = payload.is_error === true || call.output.is_error === true || call.output.success === false ||
+            (exitCode !== undefined && exitCode !== 0) ||
+            /(?:^|\n)(?:Process exited with code [1-9]|apply_patch verification failed|Failed to (?:write|find|read|delete) )/i.test(textOf(payload.output));
         }
       } else if (type === 'message' && payload.role === 'assistant' && payload.phase !== 'commentary') {
         response(payload.content, at, id);
@@ -214,9 +219,12 @@ function readCodex(file: string, cache?: FlowCacheDb): Promise<NativeSession> {
     for (const [id, call] of calls) {
       if (call.failed) continue;
       if (call.name === 'apply_patch' && !editsByTool.has(id) && call.outputAt !== undefined) {
+        const result = call.output ?? {};
+        const confirmed = result.success === true || num(result.exit_code ?? obj(result.metadata).exit_code) === 0 ||
+          statusOf(result.status) === 'ok' || /^Success\b/i.test(textOf(result.output));
         for (const edit of patchEntries(str(call.args.patch ?? call.args.input) ?? call.raw)) {
           if (!drafts.some(item => item.path === edit.path && item.turnId === call.turnId && item.insertions === edit.insertions && item.deletions === edit.deletions)) {
-            session.edits.push({ ...edit, at: call.at, turnId: call.turnId, kind: 'code_file' });
+            session.edits.push({ ...edit, at: call.outputAt, callId: id, unconfirmed:!confirmed, turnId: call.turnId, kind: 'code_file' });
           }
         }
       } else if (call.name === 'spawn_agent') {

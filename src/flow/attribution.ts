@@ -61,41 +61,74 @@ export class CommitAttribution {
     }
   }
 
+  private firstCommit(edit: NormalizedEdit, branchName?: string): GitCommit | undefined {
+    const checkout = edit.checkout;
+    if (edit.kind !== 'code_file' || !checkout || !edit.at) return undefined;
+    const branch = branchName ? this.git.branches.find(b => b.name === branchName)
+      : this.git.branches.find(b => b.worktreePath && pathKey(checkout) === pathKey(b.worktreePath));
+    if (branchName && !branch) return undefined;
+    const head = branch?.headSha ?? this.git.baseSha;
+    const history = head ? this.git.ancestors.get(head) : undefined;
+    if (!history) return undefined;
+    let first: GitCommit | undefined;
+    let ambiguous = false;
+    for (const commit of this.byFile.get(relKey(edit.relPath)) ?? []) {
+      // Git records whole seconds. Never break a same-file tie by log order.
+      if (commit.at < edit.at - 999 || !history.has(commit.sha)) continue;
+      if (!first || commit.at < first.at) {
+        first = commit;
+        ambiguous = false;
+      } else if (commit.at === first.at && commit.sha !== first.sha) {
+        ambiguous = true;
+      }
+    }
+    return ambiguous ? undefined : first;
+  }
+
+  // An explicit dispatch SHA owns one diff. Native sessions may span many commits.
+  batches(source: EditSource, edits: NormalizedEdit[]) {
+    if (source.sha) {
+      const commit = this.commits.get(source.sha.toLowerCase());
+      return [{ edits, match: commit ? this.score(commit, edits, true) : null }];
+    }
+    const groups = new Map<string, { commit?: GitCommit; edits: NormalizedEdit[] }>();
+    for (const edit of edits) {
+      const branch = edit.branch ?? source.branch;
+      const commit = this.firstCommit(edit, branch);
+      const key = JSON.stringify([branch, edit.checkout, commit?.sha]);
+      const group = groups.get(key) ?? { commit, edits: [] };
+      group.edits.push(edit);
+      groups.set(key,group);
+    }
+    // Overlap can reject a weak association, but cannot move it to a later commit.
+    return [...groups.values()].map(({ commit, edits }) => ({
+      edits, match: commit ? this.score(commit, edits, false) : null,
+    }));
+  }
+
   match(source: EditSource, edits: NormalizedEdit[]): CommitMatch | null {
-    const exact = source.sha ? this.commits.get(source.sha.toLowerCase()) : undefined;
+    const batches = this.batches(source, edits);
+    return batches.length === 1 ? batches[0]!.match : null;
+  }
+
+  private score(commit: GitCommit, edits: NormalizedEdit[], exact: boolean): CommitMatch | null {
     const relevant = edits.filter(edit => edit.kind === 'code_file' && edit.checkout);
     const files = new Set(relevant.map(edit => relKey(edit.relPath)));
     const lastEdit = relevant.reduce((last, edit) => Math.max(last, edit.at), 0);
-    if (exact) return { commit: exact, exact: true, matched: files.size, total: files.size, delay: exact.at - lastEdit };
-    if (!files.size || !lastEdit) return null;
-    const branch = this.git.branches.find(branch => branch.name === source.branch)
-      ?? this.git.branches.find(({ worktreePath }) => worktreePath && relevant.some(edit => edit.checkout && pathKey(edit.checkout) === pathKey(worktreePath)));
-    // A vanished or renamed historical branch has no reachability evidence.
-    if (source.branch && !branch) return null;
-    const sha = branch?.headSha ?? this.git.baseSha;
-    const compatible = sha ? this.git.ancestors.get(sha) : undefined;
-    if (!compatible) return null;
-    const candidates = new Set([...files].flatMap(file => this.byFile.get(file) ?? []));
-    let best: CommitMatch | null = null;
-    let bestScore = 0.40;
-    for (const commit of candidates) {
-      const delay = commit.at - lastEdit;
-      // Git timestamps have whole-second precision.
-      if (delay < -999 || !compatible.has(commit.sha)) continue;
-      const touched = this.filesByCommit.get(commit.sha)!;
-      const matched = [...files].filter(file => touched.has(file)).length;
+    const touched = this.filesByCommit.get(commit.sha)!;
+    const matched = [...files].filter(file => touched.has(file)).length;
+    const delay = commit.at - lastEdit;
+    if (!exact) {
       const f1 = 2 * matched / (files.size + touched.size);
       const score = f1 * Math.exp(-Math.max(0, delay) / (7 * DAY)) * (commit.parents.length > 1 ? 0.9 : 1);
-      if (score < bestScore || (best && score === bestScore && delay >= best.delay)) continue;
-      bestScore = score;
-      best = { commit, exact: false, matched, total: files.size, delay: Math.max(0, delay) };
+      if (score < 0.40) return null;
     }
-    return best;
+    return { commit, exact, matched, total: files.size, delay: exact ? delay : Math.max(0, delay) };
   }
 
   includes(match: CommitMatch, edit: NormalizedEdit): boolean {
     return edit.kind === 'code_file' && edit.checkout !== null
-      && (match.exact || this.filesByCommit.get(match.commit.sha)?.has(relKey(edit.relPath)) === true);
+      && this.filesByCommit.get(match.commit.sha)?.has(relKey(edit.relPath)) === true;
   }
 
   merged(sha: string): boolean {

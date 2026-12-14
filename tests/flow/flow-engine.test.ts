@@ -209,7 +209,7 @@ describe('Chorus Flow 引擎：多厂商日志抽取、项目归并、波次聚�
         step_index: 10, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: ts(40),
         model: 'gemini-4-neon', input_tokens: 18000, cache_read_tokens: 9000, output_tokens: 1200,
         content: '综合 4 路调研结果，结论已落盘。',
-        tool_calls: [{ name: 'write_file', args: { Path: path.join(repo, 'design-plan.md'), Content: '# Plan', ArtifactMetadata: { UserFacing: true, Summary: '架构计划' } } }],
+        tool_calls: [{ name: 'write_file', result: { success: true }, args: { Path: path.join(repo, 'design-plan.md'), Content: '# Plan', ArtifactMetadata: { UserFacing: true, Summary: '架构计划' } } }],
       },
     ];
     writeFileSync(path.join(agyMainLogs, 'transcript_full.jsonl'), parentRows.map(line).join(''), 'utf8');
@@ -249,6 +249,7 @@ describe('Chorus Flow 引擎：多厂商日志抽取、项目归并、波次聚�
         { type: 'tool_use', id: 'toolu_edit_1', name: 'Edit', input: { file_path: path.join(repo, 'src', 'app.ts'), old_string: '1', new_string: '2' } },
       ] } }) +
       line({ type: 'user', uuid: 'u2', sessionId: claudeSid, cwd: repo, gitBranch: 'main', timestamp: ts(90), toolUseResult: { status: 'completed', agentId: 'subc1', totalTokens: 2100 }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_agent_1', content: 'Found 2 callers </script><img src=x>' }] } }) +
+      line({ type: 'user', timestamp: ts(89), message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_edit_1', content: 'File updated' }] } }) +
       line({ type: 'file-history-delta', timestamp: ts(85), trackingPath: 'src\\app.ts', backup: { realParentDir: path.join(repo, 'src'), version: 1 } }),
       'utf8');
     writeFileSync(path.join(claudeSubs, 'agent-subc1.meta.json'), JSON.stringify({

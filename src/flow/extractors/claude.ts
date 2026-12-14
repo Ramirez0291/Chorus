@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { addUsage, claudeUsage } from '../../adapters/usage.js';
 import type { FlowCacheDb } from '../cache-db.js';
@@ -54,7 +55,7 @@ function readClaude(file: string, id: string, cache?: FlowCacheDb): Promise<Clau
           if (!parent) continue;
           const filePath = path.join(parent, path.basename(key.replace(/\\/g, '/')));
           const prior = history.get(filePath);
-          if (!prior || at > prior.at) history.set(filePath, { path: filePath, at, insertions: 0, deletions: 0, kind: 'code_file' });
+          if (!prior || at > prior.at) history.set(filePath, { path: filePath, at, unconfirmed: true, insertions: 0, deletions: 0, kind: 'code_file' });
         }
       }
     }
@@ -85,8 +86,8 @@ function readClaude(file: string, id: string, cache?: FlowCacheDb): Promise<Clau
         } else if (['Edit', 'Write', 'NotebookEdit'].includes(name)) {
           const filePath = str(input.file_path ?? input.notebook_path);
           if (filePath) {
-            const edit: FileEdit = { path: filePath, at, turnId, kind: 'code_file', insertions: 0, deletions: 0 };
-            session.edits.push(edit);
+            const edit: FileEdit = { path: filePath, at, turnId, branch:str(row.gitBranch) ?? session.branch,
+              callId: toolId, kind: 'code_file', insertions: 0, deletions: 0 };
             edits.set(toolId, edit);
           }
         } else if (name === 'SendMessage') {
@@ -105,11 +106,11 @@ function readClaude(file: string, id: string, cache?: FlowCacheDb): Promise<Clau
       const toolUseId = str(block.tool_use_id);
       const edit = toolUseId ? edits.get(toolUseId) : undefined;
       if (edit) {
-        const index = session.edits.indexOf(edit);
-        if (block.is_error === true) {
-          if (index >= 0) session.edits.splice(index, 1);
-          continue;
-        }
+        edits.delete(toolUseId!);
+        if (block.is_error === true || result.isError === true ||
+            /^(failed|error|cancelled|canceled|denied)$/i.test(str(result.status) ?? '')) continue;
+        edit.at = at;
+        session.edits.push(edit);
         const patch = result.structuredPatch ?? obj(block.toolUseResult).structuredPatch;
         if (Array.isArray(patch)) {
           const lines = records(patch).flatMap(hunk => Array.isArray(hunk.lines) ? hunk.lines : []);
@@ -160,7 +161,7 @@ export class ClaudeExtractor {
   constructor(private readonly sources: readonly string[] = [path.join(homedir(), '.claude', 'projects')], private readonly cache?: FlowCacheDb) {}
 
   async extract(since?: number): Promise<NativeSession[]> {
-    const result: NativeSession[] = [];
+    const bundles: NativeSession[][] = [];
     const cutoff = since !== undefined && since > 0 ? since - 2 * 86_400_000 : 0;
     const fsPromises = cutoff > 0 ? await import('node:fs/promises') : null;
     for (const source of this.sources) {
@@ -223,10 +224,40 @@ export class ClaudeExtractor {
               ?? (entry.agentId ? logs.flatMap(other => other.session.spawns).find(item => item.agentId === entry.agentId) : undefined);
             if (spawn) applyReturn(spawn, entry);
           }
-          result.push(...logs.map(log => log.session));
+          bundles.push(logs.map(log => log.session));
         }
       }
     }
-    return result;
+    // Imported projects can reuse a log basename. An ambiguous bare ID must
+    // neither overwrite another project nor be bound to a dispatch by guess.
+    const locations = new Map<string,Set<string>>();
+    for (const bundle of bundles) {
+      const root = bundle[0]!;
+      const dirs = locations.get(root.id) ?? new Set<string>();
+      dirs.add(root.cwd ?? path.dirname(root.sourcePath));
+      locations.set(root.id,dirs);
+    }
+    const result = new Map<string,NativeSession>();
+    for (const bundle of bundles) {
+      const root = bundle[0]!;
+      if (locations.get(root.id)!.size > 1) {
+        const hash = createHash('sha256').update(root.cwd ?? path.dirname(root.sourcePath)).digest('hex').slice(0,12);
+        const ids = new Map(bundle.map(s => [s.id,s.id + '-' + hash]));
+        for (const s of bundle) {
+          s.id = ids.get(s.id)!;
+          if (s.parentId) s.parentId = ids.get(s.parentId) ?? s.parentId;
+          for (const spawn of s.spawns) if (spawn.agentId) spawn.agentId = ids.get(spawn.agentId) ?? spawn.agentId;
+          for (const m of s.messages) {
+            m.from = ids.get(m.from) ?? m.from;
+            m.to = ids.get(m.to) ?? m.to;
+          }
+        }
+      }
+      for (const s of bundle) {
+        const prior = result.get(s.id);
+        if (!prior || prior.lastAt < s.lastAt) result.set(s.id,s);
+      }
+    }
+    return [...result.values()];
   }
 }

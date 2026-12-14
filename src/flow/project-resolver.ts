@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { runProcess } from '../adapters/process.js';
 import type { FlowProjectSummary } from './types.js';
@@ -47,6 +47,25 @@ export function localPath(input: string): string | null {
 export function pathKey(value: string): string {
   const canonical = canonicalPath(value);
   return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
+}
+
+// Cache only for one discovery pass. A .git file also marks a worktree or submodule.
+export function nearestCheckout(file: string, cache: Map<string, string | null>): string | null {
+  let directory = path.dirname(canonicalPath(file));
+  const visited: string[] = [];
+  while (!cache.has(directory)) {
+    if (existsSync(path.join(directory, '.git'))) {
+      cache.set(directory, directory);
+      break;
+    }
+    visited.push(directory);
+    const parent = path.dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  const root = cache.get(directory) ?? null;
+  for (const dir of visited) cache.set(dir, root);
+  return root;
 }
 
 export function relativeTo(root: string, file: string): string | null {

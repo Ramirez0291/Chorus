@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
-import { weekBounds, weeklyActivity } from './week.js';
+import { weekBounds, weeklyActivity, type WeekProject } from './week.js';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { defaultHome, resolveDbPath } from '../core/db.js';
 import type { ChorusConfig, CommandAction } from '../panel/types.js';
@@ -13,10 +14,11 @@ import { ClaudeExtractor } from './extractors/claude.js';
 import { CodexExtractor } from './extractors/codex.js';
 import { GitExtractor } from './extractors/git.js';
 import { MemoryExtractor } from './extractors/memory.js';
+import { emptySession, touch, uniqueEdits } from './extractors/log-utils.js';
 import type { NativeSession } from './extractors/types.js';
 import { exportFlowGraph } from './export.js';
 import { buildProjectFlow, traceLineage } from './graph-builder.js';
-import { ProjectResolver, pathKey } from './project-resolver.js';
+import { ProjectResolver, nearestCheckout, pathKey } from './project-resolver.js';
 import type { ResolvedProject } from './project-resolver.js';
 import type { FlowExportFormat, FlowExportResult, FlowNode, FlowNodeDetail, FlowProjectSummary, ProjectFlowGraph } from './types.js';
 
@@ -38,6 +40,7 @@ export interface FlowServiceOptions {
   sources?: { claude?: readonly string[]; agy?: readonly string[]; codex?: readonly string[] };
   assetsDir?: string;
   gitLimit?: number;
+  reviewRepos?: readonly string[];
   cliPrefix?: ChorusConfig['panel']['cliPrefix'];
   now?: () => number;
 }
@@ -110,11 +113,44 @@ export class FlowService {
     return text;
   }
 
-  async week(offset = 0) {
+  async week(offset = 0, days: 3 | 7 = 7) {
     const now = this.opts.now?.() ?? Date.now();
-    const bounds = weekBounds(now, offset);
-    const result = weeklyActivity(await this.discover(bounds[0]!), bounds, now, this.weekSources);
-    while (this.weekSources.size > 2000) this.weekSources.delete(this.weekSources.keys().next().value!);
+    const bounds = weekBounds(now, offset).slice(-days - 1);
+    const since = bounds[0]!;
+    const until = Math.min(bounds.at(-1)! - 1, now);
+    const [discovered, memories] = await Promise.all([this.discover(since, {}, true), this.memory.extract({ now })]);
+    const projects: WeekProject[] = [...discovered];
+    const roots = projects.flatMap(p => p.project.repoRoot ?? []);
+    const known = new Set(projects.map(p => p.project.projectId));
+    const custom = this.opts.reviewRepos ?? (process.env.CHORUS_REPOS ?? '').split(path.delimiter);
+    for (const root of new Set([...custom, ...this.cache.recentRepos(offset ? [] : roots,now)])) {
+      if (!path.isAbsolute(root) || /^[\\/]{2}/.test(root) || known.has(pathKey(root))) continue;
+      if (!existsSync(root)) continue;
+      const project = await this.resolver.resolve(root);
+      if (!project.isGitRepo || known.has(project.projectId)) continue;
+      known.add(project.projectId);
+      projects.push(this.emptyProject(project));
+    }
+    const normalize = (s:string) => process.platform === 'win32' ? s.toLowerCase() : s;
+    for (const m of memories) {
+      if (m.type !== 'decision' || m.at < since || m.at > until ||
+          !['user_confirmed','user_said'].includes(m.evidence_level)) continue;
+      const matches = projects.filter(({project:p}) => [p.name,p.projectId,p.repoRoot].some(v => v && normalize(v) === normalize(m.project)));
+      if (matches.length === 1) (matches[0]!.decisions ??= []).push(m);
+    }
+    // Bound concurrent Git processes even on a machine with many checkouts.
+    for (let i = 0; i < projects.length; i += 4) {
+      await Promise.all(projects.slice(i,i+4).map(async p => {
+        if (p.project.repoRoot) Object.assign(p,await this.git.recent(p.project.repoRoot,since,until));
+      }));
+    }
+    const sources = new Map<string,string>();
+    const result = weeklyActivity(projects, bounds, now, sources);
+    for (const [ref,text] of sources) {
+      this.weekSources.delete(ref);
+      this.weekSources.set(ref,text);
+    }
+    while (this.weekSources.size > Math.max(2000,sources.size)) this.weekSources.delete(this.weekSources.keys().next().value!);
     return result;
   }
 
@@ -177,7 +213,8 @@ export class FlowService {
     if (!explicit && opts.taskId) selected = projects.find(data => data.chorus.tasks.some(task => task.id === opts.taskId));
     if (!explicit && opts.sessionId) {
       const bare = opts.sessionId.replace(/^(?:codex|claude|agy):/, '');
-      selected ??= projects.find(data => data.sessions.some(session => session.id === opts.sessionId || session.id === bare || keyOf(session) === opts.sessionId)
+      selected ??= projects.find(data => data.sessions.some(session => !session.editsOnly &&
+        (session.id === opts.sessionId || session.id === bare || keyOf(session) === opts.sessionId))
         || data.chorus.dispatches.some(dispatch => dispatch.nativeSessionId === opts.sessionId || dispatch.nativeSessionId === bare));
     }
     if (!explicit && !selected && (opts.taskId || opts.sessionId)) throw new Error('Flow task or session not found');
@@ -194,7 +231,7 @@ export class FlowService {
     return { project, sessions: [], chorus: { tasks: [], dispatches: [], approvals: [], board: [], audit: [], warnings }, lastActivity: 0 };
   }
 
-  private async discover(since: number, focus: Query = {}): Promise<ProjectData[]> {
+  private async discover(since: number, focus: Query = {}, review = false): Promise<ProjectData[]> {
     const [claude, agy, codex, chorus] = await Promise.all([
       this.claude.extract(since), this.agy.extract(since), this.codex.extract(since), this.chorus.extract(since, focus.taskId, focus.sessionId),
     ]);
@@ -263,7 +300,14 @@ export class FlowService {
     const recentTasks = new Set([...dispatchesByTask.keys(), ...chorus.board.filter(item => item.at >= since).map(item => item.taskId),
       ...chorus.approvals.filter(item => item.at >= since || (item.decidedAt ?? 0) >= since || item.status === 'pending').map(item => item.taskId)]);
     for (const task of chorus.tasks) {
-      if (task.updatedAt < since && !recentTasks.has(task.id) && focus.taskId !== task.id) continue;
+      if (task.updatedAt < since && !recentTasks.has(task.id) && focus.taskId !== task.id) {
+        // An older task can locate a repository with recent Git-only work on first install.
+        if (review && task.updatedAt >= since - 30 * DAY && task.repoPath && existsSync(task.repoPath)) {
+          const previous = await this.resolver.resolve(task.repoPath);
+          if (previous.isGitRepo) obtain(previous);
+        }
+        continue;
+      }
       const project = await resolveTask(task) ?? await fallback();
       projectByTask.set(task.id, project);
       const data = obtain(project);
@@ -293,13 +337,55 @@ export class FlowService {
       }
       return fallback();
     };
+    const checkouts = new Map<string, string | null>();
+    const checkoutProjects = new Map<string, ResolvedProject>();
     for (const session of sessions) {
       if (!active.has(keyOf(session))) continue;
       const project = await sessionProject(session);
       const data = obtain(project);
       const historicFocus = session.id === focus.sessionId || (focus.taskId && byNative.get(keyOf(session))?.taskId === focus.taskId);
-      data.sessions.push(historicFocus ? session : { ...session, turns: session.turns.filter(turn => turn.at >= since),
-        edits: session.edits.filter(edit => edit.at >= since),
+      const context = review ? session.turns.findLast(t => t.at < since && t.kind === 'human') : undefined;
+      const cwd = session.cwd ?? session.workspacePaths[0] ?? project.projectId;
+      const edits: NativeSession['edits'] = [];
+      const moved = new Map<ProjectData, NativeSession>();
+      // Reconcile receipts before splitting a session so an attempt cannot stay behind.
+      for (const edit of uniqueEdits(session.edits, cwd)) {
+        if (!historicFocus && edit.at < since) continue;
+        const file = path.resolve(cwd, edit.path);
+        const checkout = edit.kind === 'code_file' && !edit.unconfirmed && !/^[\\/]{2}/.test(file)
+          ? nearestCheckout(file, checkouts) : null;
+        let target: ResolvedProject | undefined;
+        if (checkout && checkout !== project.repoRoot) {
+          target = checkoutProjects.get(checkout);
+          if (!target) {
+            target = await this.resolver.resolve(checkout);
+            checkoutProjects.set(checkout, target);
+          }
+        }
+        if (!target?.isGitRepo || target.projectId === project.projectId) {
+          edits.push(edit);
+          continue;
+        }
+        // Carry only authorship and write times, never the source conversation, usage or branch.
+        const other = obtain(target);
+        let part = moved.get(other);
+        if (!part) {
+          part = emptySession(session.vendor, session.id, session.sourcePath);
+          part.editsOnly = true;
+          part.cwd = target.repoRoot ?? target.projectId;
+          part.client = session.client;
+          part.role = session.role;
+          part.parentId = session.parentId;
+          moved.set(other, part);
+          other.sessions.push(part);
+        }
+        touch(part, edit.at);
+        part.finishedAt = part.lastAt;
+        part.edits.push({ ...edit, path: file, branch: undefined });
+        other.lastActivity = Math.max(other.lastActivity, edit.at);
+      }
+      data.sessions.push(historicFocus ? { ...session, edits } : { ...session, turns: session.turns.filter(turn => turn.at >= since || turn === context),
+        edits,
         spawns: session.spawns.filter(spawn => Math.max(spawn.at, spawn.finishAt ?? 0, spawn.absorbAt ?? 0) >= since
           || !!spawn.agentId && active.has(keyOf({ vendor: session.vendor, id: spawn.agentId }))),
         messages: session.messages.filter(message => message.at >= since), anchors: session.anchors.filter(anchor => anchor.at >= since) });

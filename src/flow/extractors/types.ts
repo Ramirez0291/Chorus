@@ -9,6 +9,10 @@ export interface NativeTurn {
 }
 
 export interface FileEdit {
+  /** A tool request or backup alone does not establish a successful write. */
+  unconfirmed?: boolean;
+  callId?: string;
+  branch?: string;
   path: string;
   at: number;
   insertions: number;
@@ -59,6 +63,8 @@ export interface ChorusAnchor {
 }
 
 export interface NativeSession {
+  /** Only writes observed in this repository. The transcript belongs to another project. */
+  editsOnly?: boolean;
   /** Present for client-reported summaries without a local transcript. */
   client?: string;
   id: string;

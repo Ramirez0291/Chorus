@@ -21,7 +21,7 @@ internal sealed partial class HistoryPage : PageBase
     {
         _tab = tab;
         var bar = new SelectorBar();
-        foreach (var (label, tag) in new[] { ("一周回顾", "week"), ("协作记录", "recap"), ("项目协作图", "projects"), ("执行记录", "dispatches"), ("审计日志", "audit") })
+        foreach (var (label, tag) in new[] { ("项目回顾", "week"), ("协作记录", "recap"), ("项目协作图", "projects"), ("执行记录", "dispatches"), ("审计日志", "audit") })
         {
             var item = new SelectorBarItem { Text = label, Tag = tag };
             bar.Items.Add(item);

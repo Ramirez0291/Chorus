@@ -95,7 +95,13 @@ function readTranscript(file: string, session: NativeSession, cache?: FlowCacheD
           if (path.isAbsolute(filePath) && !isArtifact && !session.cwd && !session.workspacePaths.length) {
             session.workspacePaths.push(path.dirname(filePath));
           }
-          if (name !== 'read_file') session.edits.push({ path: filePath, at, turnId, insertions: 0, deletions: 0, kind: isArtifact ? 'doc_artifact' : 'code_file' });
+          const result = obj(json(call.result ?? call.response));
+          const status = str(result.status ?? call.status) ?? '';
+          if (name !== 'read_file' && !result.error && result.success !== false && !/failed|error|denied|cancel/i.test(status)) {
+            session.edits.push({ path: filePath, at, turnId, callId: id, insertions: 0, deletions: 0,
+              unconfirmed: result.success !== true && !/^(success|ok|completed|succeeded)$/i.test(status),
+              kind: isArtifact ? 'doc_artifact' : 'code_file' });
+          }
         } else if (name === 'call_mcp_tool' && (args.ServerName ?? args.serverName ?? args.server) === 'chorus') {
           const tool = str(args.ToolName ?? args.toolName ?? args.tool) ?? 'call_mcp_tool';
           session.anchors.push(anchor(tool, obj(json(args.Arguments ?? args.ToolArguments ?? args.arguments ?? args.Input)), at, turnId));

@@ -13,6 +13,7 @@ internal static class Fmt
         "claude-desktop" => "Claude 桌面端",
         "desktop" => "桌面应用",
         "human" => "本人",
+        "chorus" => "Chorus",
         null or "" => "—",
         _ => v,
     };

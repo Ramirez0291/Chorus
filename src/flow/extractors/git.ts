@@ -86,6 +86,16 @@ function reachable(head: string, parents: Map<string, string[]>): Set<string> {
 }
 
 export class GitExtractor {
+  /** Read local branch subjects only. No file scans, remotes or author inference. */
+  async recent(repoRoot: string, since: number, until: number) {
+    const raw = await readGit(repoRoot, ['log', '--branches', '--no-show-signature', '--no-notes',
+      '--format=%x1e%H%x1f%P%x1f%ct%x1f%x1f%x1f%s', '--max-count=201',
+      '--since=@' + Math.floor(since / 1000), '--until=@' + Math.floor(until / 1000), '--']);
+    const commits = parseGitLog(raw ?? '');
+    const gitNotice = raw === null ? '未能读取本地提交' : commits.length > 200 ? '只列出最近 200 次提交' : undefined;
+    return { commits: commits.slice(0,200), gitNotice };
+  }
+
   async extract(repoRoot: string, opts: { limit?: number; baseRef?: string; committed?: string[] } = {}): Promise<GitFlow> {
     const git = emptyGit();
     const limit = Number.isSafeInteger(opts.limit) && opts.limit! > 0 ? opts.limit! : 2000;
