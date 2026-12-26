@@ -166,22 +166,41 @@ function addMissingColumns(db: DatabaseSync): void {
   }
 }
 
+// 库被别的进程占着时最多等多久
+const BUSY_MS = 5000;
+const SQLITE_BUSY = 5;
+
+/** WAL：CLI、MCP 服务、后台 runner 可能同时开同一个库 */
+function shareAcrossProcesses(db: DatabaseSync): void {
+  db.exec(`PRAGMA busy_timeout = ${BUSY_MS};`);
+  // 新库头一次切到 WAL 要独占整个文件。几个进程撞上时 SQLite 不会等，立刻报 database is locked，所以这一步自己重试
+  const deadline = Date.now() + BUSY_MS;
+  for (;;) {
+    try {
+      db.exec('PRAGMA journal_mode = WAL;');
+      return;
+    } catch (err) {
+      const busy = (((err as { errcode?: number }).errcode ?? 0) & 0xff) === SQLITE_BUSY;
+      if (!busy || Date.now() >= deadline) throw err;
+      // 错开一点，免得几个进程又一起撞上
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.random() * 20);
+    }
+  }
+}
+
 export function openDatabase(dbPath: string): DatabaseSync {
   if (dbPath !== ':memory:') mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
-  if (dbPath !== ':memory:') {
-    // WAL：CLI、MCP 服务、后台 runner 可能同时开同一个库
-    db.exec('PRAGMA journal_mode = WAL;');
-    db.exec('PRAGMA busy_timeout = 5000;');
-  }
+  if (dbPath !== ':memory:') shareAcrossProcesses(db);
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(DDL);
-  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get('schema_version') as { value: string } | undefined;
-  if (!row) {
-    db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('schema_version', String(SCHEMA_VERSION));
-  } else if (Number(row.value) !== SCHEMA_VERSION) {
+  const version = () => (db.prepare('SELECT value FROM meta WHERE key = ?').get('schema_version') as { value: string } | undefined)?.value;
+  // OR IGNORE：两个进程同时建库，另一个可能刚写进去
+  if (version() === undefined) db.prepare('INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)').run('schema_version', String(SCHEMA_VERSION));
+  const found = version();
+  if (Number(found) !== SCHEMA_VERSION) {
     db.close();
-    throw new Error(`chorus.db schema_version=${row.value}，当前代码需要 ${SCHEMA_VERSION}。原型阶段不做迁移，请备份后删除 ${dbPath}。`);
+    throw new Error(`chorus.db schema_version=${found}，当前代码需要 ${SCHEMA_VERSION}。原型阶段不做迁移，请备份后删除 ${dbPath}。`);
   }
   addMissingColumns(db);
   return db;
