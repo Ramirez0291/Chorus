@@ -1,11 +1,11 @@
 // 通知归谁：谁派的谁收。两个主窗口各开一个 MCP，共用一份数据库。
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { insideWorker, workerEnv } from '../../src/core/proc.js';
+import { AGENT_SHELL, atTerminal, insideWorker, workerEnv } from '../../src/core/proc.js';
 import { ChorusStore } from '../../src/core/store.js';
 import type { Notification, Vendor } from '../../src/core/types.js';
 import { createChorusMcpServer, type McpOptions } from '../../src/mcp/server.js';
@@ -167,6 +167,24 @@ describe('worker 拉起的 MCP', () => {
     expect(env.Path).toMatch(/^\/a.*chorus-worker$/);
     expect(insideWorker({ PATH: '/usr/bin' })).toBe(false);
     expect(insideWorker({})).toBe(false);
+  });
+
+  it('要本人亲手做的事：Agent 的 shell 就算带着伪终端也不认，名单和桌面应用里那份一致', () => {
+    const streams = [process.stdin, process.stdout];
+    const before = streams.map((s) => s.isTTY);
+    const tty = (on: boolean[]) => streams.forEach((s, i) => Object.defineProperty(s, 'isTTY', { value: on[i], configurable: true, writable: true }));
+    try {
+      tty([true, true]);
+      expect(atTerminal({ PATH: '/usr/bin' })).toBe(true);
+      for (const name of AGENT_SHELL) expect(atTerminal({ [name]: '1' }), name).toBe(false);
+      expect(atTerminal(workerEnv({ PATH: '/usr/bin' }))).toBe(false);
+      tty([false, true]);
+      expect(atTerminal({})).toBe(false);
+    } finally {
+      tty(before);
+    }
+    const desktop = readFileSync(new URL('../../desktop/Chorus.Desktop/Services/Terminal.cs', import.meta.url), 'utf8');
+    expect(/AgentShell =\s*\[([^\]]*)\]/.exec(desktop)![1]!.match(/[A-Z_]+/g)).toEqual(AGENT_SHELL);
   });
 });
 

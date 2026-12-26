@@ -37,7 +37,7 @@ const HELP = `chorus —— 跨厂商 Agent 协作、人格设定与集中本地
   chorus memory list [--zone work|private] [--type T] [--status active|superseded|disputed] [--project P] [--today]
   chorus memory search <query> [--project P] [--zone Z] [--type T] [--include-superseded] [--limit N]
   chorus memory get <id> | confirm <id> | deprecate <id> [--reason R] | restore <id> | move <id> --zone Z | delete <id>
-                                           本人确认过的条目，只能在真实终端或桌面应用里改
+                                           本人确认过的条目，只能在你自己打开的终端或桌面应用里改
   chorus memory tidy [--dry-run] [--ask codex|agy|claude]
                                            合并一字不差的，再把说法相反、可能重复的一对一对给你看（每天也会自动整理一次）
                                            --ask 请一家先看看可能重复的，它只提建议
@@ -209,7 +209,7 @@ function out(values: Values, data: unknown, human?: () => string): void {
 }
 
 async function confirmByHuman(approvalId: string, verb: string): Promise<boolean> {
-  // 人类授权必须在真实终端里亲手确认
+  // 人类授权必须由本人在自己的终端里亲手确认
   if (!atTerminal()) return false;
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
@@ -461,7 +461,7 @@ export async function main(argv: string[]): Promise<number> {
         } else {
           console.log(`[${a0.kind}] ${a0.action} @ ${a0.scope}`);
           if (!(await confirmByHuman(approvalId, decision === 'approved' ? '批准' : '拒绝'))) {
-            console.error('没有在交互终端里完成确认，审批保持原状。human_permission 必须由人亲自在终端里批。');
+            console.error('没有在交互终端里完成确认，审批保持原状。human_permission 必须由人亲自批，在自己打开的终端里运行这条命令。');
             return 2;
           }
           by = { actor: 'human' as const, name: process.env.CHORUS_HUMAN ?? process.env.USERNAME ?? process.env.USER ?? 'human', via: 'cli-tty' };

@@ -447,7 +447,7 @@ export class PanelViews {
     const expired = pending && String(r.expires_at) < this.nowIso();
     const id = String(r.approval_id);
     const c = this.ctx.commands();
-    const hint = r.kind === 'ambiguity' ? '也可以由协调者 Agent 经 MCP 回答' : '要在真实终端里运行，会请你再输入一遍审批 id 确认';
+    const hint = r.kind === 'ambiguity' ? '也可以由协调者 Agent 经 MCP 回答' : '要在你自己打开的终端里运行，会请你再输入一遍审批 id 确认';
     return {
       approvalId: id,
       taskId: String(r.task_id),

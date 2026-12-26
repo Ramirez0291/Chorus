@@ -8,7 +8,7 @@ import { tally, type Suggestion } from '../memory/tidy.js';
 import { askModel, type Asked } from '../tidy.js';
 
 // chorus memory tidy：按规则整理一遍，再把拿不准的一对一对给本人看。
-// 留哪条只能在真实终端里亲手选；Agent 的 shell 没有 TTY，只会看到清单。
+// 留哪条只能由本人在自己的终端里选；Agent 的 shell 只会看到清单。
 
 const EVIDENCE: Record<EvidenceLevel, string> = {
   user_confirmed: '本人确认',
@@ -98,7 +98,7 @@ export async function tidyCommand(mem: MemoryStore, home: string, opts: { dryRun
 
   if (opts.dryRun || !atTerminal()) {
     console.log(open.map((s, i) => `\n${pairText(s, i, open.length)}`).join('\n'));
-    console.log('\n留哪条由本人定：在终端里运行 chorus memory tidy，或者打开桌面应用的记忆页。');
+    console.log('\n留哪条由本人定：在自己打开的终端里运行 chorus memory tidy，或者打开桌面应用的记忆页。');
     return 0;
   }
   if (open.some((s) => s.kind === 'alike' && !s.opinion)) console.log('拿不准的可以先请一家看看：chorus memory tidy --ask codex（用那家的额度，只读）。');

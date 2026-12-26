@@ -124,7 +124,7 @@ export const SETTING_FIELDS: SettingField[] = [
 ];
 
 export const LOCKED_RULES: LockedRule[] = [
-  { title: '审批只能人在终端里批', detail: 'human_permission 必须在真实终端里输入审批 id 确认；Agent 经 MCP 代批会被拒，桌面应用也没有批准按钮。' },
+  { title: '审批只能人在终端里批', detail: 'human_permission 必须由你在自己打开的终端里输入审批 id 确认；Agent 经 MCP 或在它自己的 shell 里代批都会被拒，桌面应用也没有批准按钮。' },
   { title: '过期永远不等于批准', detail: '审批到期只会变成 expired，任何超时都不会被当成同意。' },
   { title: '不带越权参数', detail: '适配器拒绝 --dangerously-bypass-approvals-and-sandbox、--yolo 这类跳过权限的参数。' },
   { title: '不传 API key', detail: '启动 worker 时不传 *_API_KEY 环境变量，不会悄悄从订阅切到按量计费。' },

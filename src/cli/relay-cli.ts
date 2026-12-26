@@ -80,7 +80,11 @@ export function hookCommand(home: string, client: string | undefined, opts: { re
   const lines = [`${opts.dryRun ? '（预演，没有写入）' : ''}${HOOK_ACTION[result.action]}：${result.file}`];
   if (result.backup) lines.push(`原来的设置备份在 ${result.backup}`);
   if (result.disabled && !opts.remove) lines.push('注意：这份设置里 disableAllHooks 是 true，门铃不会响。');
-  if (!opts.dryRun && (result.action === 'installed' || result.action === 'updated')) lines.push('已经开着的 Claude Code 窗口，重开之后生效。');
+  if (!opts.dryRun && (result.action === 'installed' || result.action === 'updated')) {
+    lines.push('已经开着的 Claude Code 窗口，重开之后生效。');
+    // 2026-12-26 用 Claude Code 2.1.358 实测：逐个确认的模式下，叫醒了也停在取通知的弹窗上。放行权限是用户的事，只提醒，不替他改
+    lines.push('要是你让 Claude Code 每个工具都先问你，在 /permissions 里放行这两个：mcp__chorus__chorus_notifications、mcp__chorus__chorus_workflow_status。不然你不在的时候，它醒了也会停在弹窗上。');
+  }
   return { result, text: lines.join('\n') };
 }
 

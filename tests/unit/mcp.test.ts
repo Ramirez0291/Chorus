@@ -56,6 +56,16 @@ describe('MCP 服务', () => {
     const state = await client.callTool({ name:'chorus_workflow_status', arguments:{workflow_id} });
     expect(data<unknown>(state)).toMatchObject({ steps: [{state:'ready'}] });
   });
+  it('只有查看类和取通知的工具告诉客户端不用问用户；派活、改动、碰记忆的不标，由用户放行', async () => {
+    const { tools } = await client.listTools();
+    const hinted = (hint: object) => tools.filter((t) => JSON.stringify(t.annotations) === JSON.stringify(hint)).map((t) => t.name).sort();
+    expect(hinted({ readOnlyHint: true, openWorldHint: false })).toEqual([
+      'chorus_approvals', 'chorus_audit', 'chorus_board_search', 'chorus_board_visit', 'chorus_dispatch_status', 'chorus_task_brief', 'chorus_task_list', 'chorus_workflow_status',
+    ]);
+    expect(tools.filter((t) => t.annotations).map((t) => t.name).filter((n) => !hinted({ readOnlyHint: true, openWorldHint: false }).includes(n))).toEqual(['chorus_notifications']);
+    expect(tools.find((t) => t.name === 'chorus_notifications')!.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, openWorldHint: false });
+  });
+
   it('工具齐全；返回内容包在非指令标签里；作者是调用方主窗口', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);

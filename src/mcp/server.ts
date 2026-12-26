@@ -57,6 +57,11 @@ function brief(notes: { id: string; summary: string; status?: string; project: s
   return wrapWithDataBoundary(JSON.stringify(rows, null, 2));
 }
 
+// 给客户端看的标注。没标注的工具，Codex 每次都弹窗等用户点头：人不在，门铃叫醒了它也停在取通知那一步
+// （2026-12-26 用 Codex 0.180.0 实测）。只标只查不改的，和取自己那份通知的；派活、改动、碰记忆的一律不标，由用户放行
+const LOOK = { readOnlyHint: true, openWorldHint: false };
+const INBOX = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
+
 /** hint 是 Chorus 自己要补的一句话，放在数据标签外面 */
 function guard<A, R>(fn: (args: A) => R, hint?: (data: Awaited<R>, args: A) => string | null) {
   return async (args: A) => {
@@ -154,6 +159,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
   server.registerTool('chorus_workflow_status', {
     description: '省略编号列出最近创建的协作计划。指定 workflow_id 查看每个角色的进度、结论、产物、追问和阻塞原因。只启动 ready 步骤，review 需核对报告。不会清除通知。',
     inputSchema: { workflow_id: key.optional() },
+    annotations: LOOK,
   }, guard((a: { workflow_id?: string }) => {
     if (!a.workflow_id) return listWorkflows(store);
     const plan = workflowStatus(store, a.workflow_id);
@@ -196,7 +202,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
 
   server.registerTool(
     'chorus_task_list',
-    { description: '列出任务（默认只看 open）。', inputSchema: { status: z.enum(['open', 'done', 'cancelled']).optional() } },
+    { description: '列出任务（默认只看 open）。', inputSchema: { status: z.enum(['open', 'done', 'cancelled']).optional() }, annotations: LOOK },
     guard((a: { status?: 'open' | 'done' | 'cancelled' }) => store.listTasks({ status: a.status ?? 'open' })),
   );
 
@@ -205,6 +211,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
     {
       description: '换窗口接管任务时先调这个：返回全部有效硬约束（不截断）、最新进展、未决问题、产物、当前派遣和待批审批。',
       inputSchema: { task_id: z.string() },
+      annotations: LOOK,
     },
     guard((a: { task_id: string }) => store.taskBrief(a.task_id)),
   );
@@ -239,13 +246,13 @@ export function createChorusMcpServer(options: McpOptions = {}): {
 
   server.registerTool(
     'chorus_board_search',
-    { description: '在任务布告板里按关键词找条目，最多返回 5 条摘要；要全文用 chorus_board_visit。', inputSchema: { task_id: z.string(), query: z.string().min(1), top_k: z.number().int().optional() } },
+    { description: '在任务布告板里按关键词找条目，最多返回 5 条摘要；要全文用 chorus_board_visit。', inputSchema: { task_id: z.string(), query: z.string().min(1), top_k: z.number().int().optional() }, annotations: LOOK },
     guard((a: { task_id: string; query: string; top_k?: number }) => store.boardSearch(a.task_id, a.query, a.top_k)),
   );
 
   server.registerTool(
     'chorus_board_visit',
-    { description: '按 id 读布告板条目全文，一次最多 10 条。', inputSchema: { entry_ids: z.array(z.string()).min(1) } },
+    { description: '按 id 读布告板条目全文，一次最多 10 条。', inputSchema: { entry_ids: z.array(z.string()).min(1) }, annotations: LOOK },
     guard((a: { entry_ids: string[] }) => store.boardVisit(a.entry_ids)),
   );
 
@@ -315,7 +322,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
 
   server.registerTool(
     'chorus_dispatch_status',
-    { description: '查看任务的派遣列表（状态、结论、错误）。', inputSchema: { task_id: z.string() } },
+    { description: '查看任务的派遣列表（状态、结论、错误）。', inputSchema: { task_id: z.string() }, annotations: LOOK },
     guard((a: { task_id: string }) => {
       lostRunners([a.task_id]);
       return store.listDispatches(a.task_id);
@@ -330,7 +337,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
 
   server.registerTool(
     'chorus_notifications',
-    { description: '取走归你这个窗口的未读通知（只有完成、追问、审批、失败四类；心跳不打扰你）。别的窗口协调的任务，给 task_id 可以看，不算已读；要接手先用 chorus_task_claim。', inputSchema: { task_id: z.string().optional() } },
+    { description: '取走归你这个窗口的未读通知（只有完成、追问、审批、失败四类；心跳不打扰你）。别的窗口协调的任务，给 task_id 可以看，不算已读；要接手先用 chorus_task_claim。', inputSchema: { task_id: z.string().optional() }, annotations: INBOX },
     async (a: { task_id?: string }) => {
       const res = await guard(() => store.pullNotifications({ taskId: a.task_id, reader: me(), peek: options.worker }))(a);
       const others = options.worker ? [] : store.unreadElsewhere(me());
@@ -346,6 +353,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
     {
       description: '列出审批。human_permission 级别的请求只能由人在终端里用 `chorus approve <id>` 亲自批，你不能代批；ambiguity 级别可用 chorus_answer_ambiguity 按项目约束代答。',
       inputSchema: { task_id: z.string().optional(), status: z.enum(['pending', 'approved', 'denied', 'expired']).optional() },
+      annotations: LOOK,
     },
     guard((a: { task_id?: string; status?: 'pending' | 'approved' | 'denied' | 'expired' }) => {
       store.expireApprovals();
@@ -364,7 +372,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
 
   server.registerTool(
     'chorus_audit',
-    { description: '看任务的审计日志（stale_dispatch、放弃、对账、审批等）。', inputSchema: { task_id: z.string(), event: z.string().optional() } },
+    { description: '看任务的审计日志（stale_dispatch、放弃、对账、审批等）。', inputSchema: { task_id: z.string(), event: z.string().optional() }, annotations: LOOK },
     guard((a: { task_id: string; event?: string }) => store.auditLog({ taskId: a.task_id, event: a.event })),
   );
 

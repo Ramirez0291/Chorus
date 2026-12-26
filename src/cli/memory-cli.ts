@@ -81,7 +81,7 @@ const whoami = (values: MemoryCliValues): string => values.agent ?? (atTerminal(
 // 本人确认过的条目只有本人能动，和审批一个规矩
 function ownerOnly(store: MemoryStore, id: string): MemoryStore {
   if (!atTerminal() && store.getMemory(id)?.evidence_level === 'user_confirmed') {
-    throw new ChorusError('human_only', `${id} 是本人确认过的，只有本人能改：在真实终端里运行这条命令，或者打开桌面应用的记忆页`);
+    throw new ChorusError('human_only', `${id} 是本人确认过的，只有本人能改：在自己打开的终端里运行这条命令，或者打开桌面应用的记忆页`);
   }
   return store;
 }
@@ -324,7 +324,7 @@ export async function runMemoryCliCommand(
 
       case 'confirm': {
         const id = need(rest[0], '<id>');
-        if (!atTerminal()) throw new ChorusError('human_only', '本人确认要亲手做：在真实终端里运行这条命令，或者在桌面应用的记忆页点「本人确认」');
+        if (!atTerminal()) throw new ChorusError('human_only', '本人确认要亲手做：在自己打开的终端里运行这条命令，或者在桌面应用的记忆页点「本人确认」');
         const rec = withMemoryStore(home, (s) => s.confirmMemory(id));
         out(values.json, rec, () => `${rec.id} 已标记为本人确认（user_confirmed）`);
         return 0;

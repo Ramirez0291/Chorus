@@ -12,6 +12,11 @@ internal static partial class Terminal
     [GeneratedRegex("^[A-Za-z0-9_-]{1,64}$")]
     private static partial Regex IdPattern();
 
+    // 应用可能是 Agent 在它的 shell 里帮用户打开的，那边打的记号会一路带进新终端，chorus 就不认坐在这里的是本人。
+    // 名单和 src/core/proc.ts 的 AGENT_SHELL 一致
+    private static readonly string[] AgentShell =
+        ["AI_AGENT", "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX", "ANTIGRAVITY_AGENT", "GEMINI_CLI", "CURSOR_AGENT", "COPILOT_CLI", "OPENCODE"];
+
     // PowerShell 单引号字面量：$ 不展开；弯单引号 ‘ ’ ‚ ‛ 也算单引号，要双写（和 src/panel/commands.ts 一致）
     public static string Quote(string s)
     {
@@ -37,6 +42,7 @@ internal static partial class Terminal
             .AppendLine($"Write-Host {Quote($"  要{word}这条审批，需要你在这里亲手确认。")} -ForegroundColor Yellow")
             .AppendLine($"Write-Host {Quote("  下面会显示审批内容；确认无误后，把审批 id 再输入一遍。")} -ForegroundColor DarkGray")
             .AppendLine("Write-Host ''")
+            .AppendLine($"Remove-Item {string.Join(", ", AgentShell.Select(n => $"Env:{n}"))} -ErrorAction SilentlyContinue")
             .AppendLine($"& {Quote(svc.NodePath)} {Quote(svc.CliPath)} {cmd} {Quote(approvalId)} --home {Quote(svc.Home)}")
             .AppendLine("Write-Host ''")
             .AppendLine($"Write-Host {Quote("  完成了，可以关掉这个窗口。")} -ForegroundColor DarkGray")

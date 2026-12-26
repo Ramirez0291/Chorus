@@ -21,9 +21,25 @@ export function insideWorker(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(env.CHORUS_WORKER) || (env.PATH ?? '').split(path.delimiter).some((d) => path.basename(d) === MARK);
 }
 
-/** 真人坐在终端前。Agent 的 shell 没有 TTY，要本人亲手做的事会在这里被挡住 */
-export function atTerminal(): boolean {
-  return !insideWorker() && Boolean(process.stdin.isTTY && process.stdout.isTTY);
+// 各家给自己开的 shell 打的记号。光看 TTY 不够：Codex 能给命令分配伪终端，审批编号它也敲得进去。
+// Claude Code 和 Codex 的是实测看到的，其余照 @vercel/detect-agent 的名单（2026-12-26）。
+// 桌面应用替用户开终端时会先抹掉它们，名单要和 desktop 的 Services/Terminal.cs 一致
+export const AGENT_SHELL = [
+  'AI_AGENT',
+  'CLAUDECODE',
+  'CODEX_THREAD_ID',
+  'CODEX_CI',
+  'CODEX_SANDBOX',
+  'ANTIGRAVITY_AGENT',
+  'GEMINI_CLI',
+  'CURSOR_AGENT',
+  'COPILOT_CLI',
+  'OPENCODE',
+];
+
+/** 真人坐在自己打开的终端前。要本人亲手做的事都由它把关；防的是 Agent 顺手代劳，存心抹掉记号的拦不住 */
+export function atTerminal(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !insideWorker(env) && !AGENT_SHELL.some((k) => env[k]) && Boolean(process.stdin.isTTY && process.stdout.isTTY);
 }
 
 /** 进程还在不在。没权限发信号（EPERM）也算在 */
