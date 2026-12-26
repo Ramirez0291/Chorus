@@ -4,7 +4,7 @@ import { ChorusStore } from '../core/store.js';
 import { ChorusError, VENDORS } from '../core/types.js';
 import type { EvidenceLevel, SearchMemoryHit } from '../memory/schema.js';
 import type { MemoryStore, TidyRun } from '../memory/store.js';
-import { tally, type Suggestion } from '../memory/tidy.js';
+import { tally, unsure, type Suggestion } from '../memory/tidy.js';
 import { askModel, type Asked } from '../tidy.js';
 
 // chorus memory tidy：按规则整理一遍，再把拿不准的一对一对给本人看。
@@ -31,7 +31,7 @@ function pairText(s: Suggestion, i: number, total: number): string {
 }
 
 function mergedText({ merged }: TidyRun, dryRun: boolean): string {
-  if (!merged.length) return '没有一字不差的重复条目。';
+  if (!merged.length) return '没有能自动合并的重复条目。';
   const gone = merged.reduce((n, g) => n + g.gone.length, 0);
   return [
     `${dryRun ? '会合并' : '合并了'} ${gone} 条一字不差的，多出来的只标失效，不删除：`,
@@ -101,7 +101,7 @@ export async function tidyCommand(mem: MemoryStore, home: string, opts: { dryRun
     console.log('\n留哪条由本人定：在自己打开的终端里运行 chorus memory tidy，或者打开桌面应用的记忆页。');
     return 0;
   }
-  if (open.some((s) => s.kind === 'alike' && !s.opinion)) console.log('拿不准的可以先请一家看看：chorus memory tidy --ask codex（用那家的额度，只读）。');
+  if (open.some(unsure)) console.log('拿不准的可以先请一家看看：chorus memory tidy --ask codex（用那家的额度，只读）。');
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     // Ctrl+D 关掉输入时 question 不会返回，当成不看了

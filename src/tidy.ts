@@ -6,7 +6,7 @@ import { startDetached } from './detach.js';
 import { pairKey } from './memory/compare.js';
 import { wrapWithDataBoundary } from './memory/shallow.js';
 import { MemoryStore } from './memory/store.js';
-import { tally, tidyDay, type Opinion, type TidyState } from './memory/tidy.js';
+import { tally, tidyDay, unsure, type Opinion, type TidyState } from './memory/tidy.js';
 import type { RunDispatchResult } from './runner.js';
 
 // 每天整理的最后一步：字面很像、规则分不清是不是一回事的，派一个只读任务问模型。
@@ -54,7 +54,7 @@ export function askModel(store: ChorusStore, mem: MemoryStore, home: string, ven
   closeLast(store, mem.tidyState().asked?.taskId);
   const pairs = mem
     .suggestions(now)
-    .filter((s) => s.kind === 'alike' && !s.opinion && s.items.every((m) => m.zone === 'work' && m.evidence_level !== 'external'))
+    .filter((s) => unsure(s) && s.items.every((m) => m.zone === 'work' && m.evidence_level !== 'external'))
     .slice(0, PAIRS_MAX);
   if (!pairs.length) {
     note(null);

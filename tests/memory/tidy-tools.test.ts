@@ -168,6 +168,15 @@ describe('chorus memory tidy', () => {
     expect([a, b].map((m) => statusOf(m.id))).toEqual(['active', 'active']);
   });
 
+  it('同一句话本人确认过两遍：不合并，照实说，也不拿去问模型', async () => {
+    const [a, b] = [5, 3].map((days) => put('价格含税', days, { evidence_level: 'user_confirmed' }));
+    const { text } = await run();
+    expect(text).toMatch(/^没有能自动合并的重复条目。\n记忆里有 1 对可能重复。\n/);
+    expect(text).toContain('可能重复：两条一字不差，都是本人确认过的');
+    expect((await run('--ask', 'codex')).text).toContain('没有要问模型的');
+    expect([a, b].map((m) => statusOf(m!.id))).toEqual(['active', 'active']);
+  });
+
   it('参数不对就说清楚，不动记忆', async () => {
     await expect(run('--ask', 'gemini')).rejects.toThrow('--ask 只能是');
     await expect(run('--ask', 'codex', '--dry-run')).rejects.toThrow('不能和 --ask 一起用');

@@ -35,6 +35,11 @@ export function repeats(next: Said, old: Said): boolean {
   return plain(next.content) === plain(old.content) || plain(next.content) === plain(next.summary);
 }
 
+/** 两条说的一字不差，不管哪条在前 */
+export function sameWords(a: Said, b: Said): boolean {
+  return repeats(a, b) || repeats(b, a);
+}
+
 /** 一字不差的放一组，来源最硬的排第一；后面几条管的范围都不比它宽，并进去不会丢东西 */
 export function copiesIn<T extends Said & Note & Pick<MemoryRecord, 'confirmations'>>(notes: T[]): T[][] {
   const bySummary = new Map<string, T[]>();

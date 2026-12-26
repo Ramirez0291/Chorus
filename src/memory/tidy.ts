@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { z } from 'zod';
-import { alikeIn, conflictsIn, pairKey, type Conflict } from './compare.js';
+import { alikeIn, conflictsIn, pairKey, sameWords, type Conflict } from './compare.js';
 import { EVIDENCE_BASE_SCORE, formatLocalTimestamps, type SearchMemoryHit } from './schema.js';
 
 // 每天整理一次：先按规则合并一字不差的，再把说法相反、可能重复的列出来；拿不准的可以问模型。
@@ -87,7 +87,8 @@ function whyConflict({ what, doubt }: Conflict<unknown>): string {
   return `后写的说不再用 ${what} 了${but}`;
 }
 
-function whyAlike(o: Opinion | null): string {
+function whyAlike([a, b]: Suggestion['items'], o: Opinion | null): string {
+  if (sameWords(a, b)) return `两条一字不差${a.evidence_level === 'user_confirmed' && b.evidence_level === 'user_confirmed' ? '，都是本人确认过的，所以没有自动合并' : ''}`;
   if (o?.verdict === 'same') return `${o.by} 认为是一回事：${o.reason}`;
   if (o?.verdict === 'update') return `${o.by} 认为后写的更新了先写的：${o.reason}`;
   return o ? `说的可能是一回事，${o.by} 也没说清` : '说的可能是一回事';
@@ -107,9 +108,14 @@ export function suggest(notes: SearchMemoryHit[], state: TidyState): Suggestion[
       const o = state.opinions[pairKey(a, b)] ?? null;
       const items = newerFirst(a, b);
       const surer = EVIDENCE_BASE_SCORE[items[1].evidence_level] > EVIDENCE_BASE_SCORE[items[0].evidence_level];
-      return { kind: 'alike', items: surer && o?.verdict !== 'update' ? [items[1], items[0]] : items, why: whyAlike(o), opinion: o };
+      return { kind: 'alike', items: surer && o?.verdict !== 'update' ? [items[1], items[0]] : items, why: whyAlike(items, o), opinion: o };
     }),
   ];
+}
+
+/** 值得请模型看一眼的：可能重复、还没看过。一字不差的不用问 */
+export function unsure({ kind, items, opinion }: Suggestion): boolean {
+  return kind === 'alike' && !opinion && !sameWords(...items);
 }
 
 /** 最近哪一步没做成，原因是什么 */

@@ -126,6 +126,7 @@ describe('每天整理', () => {
     expect([mine, alsoMine].map((m) => fs.readFileSync(m.file_path!, 'utf8'))).toEqual(confirmed);
     // 两条都是本人确认的，留哪条由本人定
     expect(suggested()).toEqual([['alike', alsoMine.id, mine.id]]);
+    expect(mem.suggestions(at(25))[0]!.why).toBe('两条一字不差，都是本人确认过的，所以没有自动合并');
 
     mem.restoreMemory(extra.id);
     mem.tidy({ now: at(26) });
