@@ -15,7 +15,7 @@ vi.mock('../../src/hook.js', async (load) => ({ ...(await load<object>()), claud
 
 let home: string;
 let store: ChorusStore;
-let open: { client: Client; leave: () => void }[];
+let open: { close: () => Promise<void> }[];
 
 async function window(agentName: string, sessionId: string | null, extra: Partial<McpOptions> = {}) {
   const mcp = createChorusMcpServer({ store, home, agentName, window: { sessionId, hostPid: process.pid, project: '/work/shop' }, ...extra });
@@ -25,6 +25,11 @@ async function window(agentName: string, sessionId: string | null, extra: Partia
   const w = {
     client,
     leave: mcp.leave,
+    // 用过记忆的 MCP 自己开着索引库。Windows 不让删还开着文件的目录，得先关上
+    async close() {
+      await client.close();
+      mcp.closeMemoryStore();
+    },
     async call<T = Record<string, unknown>>(name: string, args: Record<string, unknown> = {}): Promise<{ data: T; error: boolean; hint: string }> {
       const res = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
       const text = res.content[0]!.text;
@@ -55,7 +60,7 @@ beforeEach(() => {
   bell.state = 'absent';
 });
 afterEach(async () => {
-  for (const w of open) await w.client.close();
+  for (const w of open) await w.close();
   store.close();
   rmSync(home, { recursive: true, force: true });
 });
