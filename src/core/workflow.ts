@@ -45,6 +45,11 @@ export type Workflow = Omit<Plan,'steps'> & {
   steps: (Plan['steps'][number] & { taskId: string })[];
 };
 
+const CLOSING = '在报告中写明结论、依据和留给下一位的事项。';
+
+/** 任务描述里每一步都一样的套话，检索记忆时不算内容 */
+export const plainGoal = (goal: string) => goal.replace(/^(共同目标|你的角色)：/gm, '').replace(CLOSING, '');
+
 // Immutable plans live beside tasks in the existing key/value table. Task state
 // remains authoritative, including after a coordinator restarts or changes.
 export function planWorkflow(store: ChorusStore, coordinator: string, input: z.input<typeof planSchema>, windowId: string | null = null) {
@@ -68,7 +73,7 @@ export function planWorkflow(store: ChorusStore, coordinator: string, input: z.i
     const steps = plan.steps.map(s => {
       const task = store.createTask({
         coordinator, windowId, title: plan.title + ' · ' + s.role,
-        goal: ['共同目标：' + plan.goal, '你的角色：' + s.role, s.goal, '在报告中写明结论、依据和留给下一位的事项。'].join('\n'),
+        goal: ['共同目标：' + plan.goal, '你的角色：' + s.role, s.goal, CLOSING].join('\n'),
         repoPath: plan.repo_path, gates: s.gates,
       });
       return { ...s, taskId: task.taskId };

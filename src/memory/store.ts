@@ -8,6 +8,7 @@ import {
   personaNameOf,
   readMemoryConfig,
 } from './config.js';
+import { repeats } from './compare.js';
 import { withFileLock, writeFileAtomic } from './fs-safe.js';
 import { IndexDb } from './index-db.js';
 import {
@@ -24,8 +25,10 @@ import {
   type MemoryPaths,
 } from './paths.js';
 import { DEFAULT_PERSONA_BODY, findPersonaPreset, PERSONA_PRESETS } from './presets.js';
+import { pickRelevant, type Topic } from './relevance.js';
 import {
   computeTrustScore,
+  EVIDENCE_BASE_SCORE,
   formatLocalTimestamps,
   generateMemoryId,
   normalizeAgentName,
@@ -86,8 +89,20 @@ export interface WriteMemoryInput {
   status?: MemoryStatus;
   session_pointer?: string | null;
   extra_fields?: Record<string, unknown>;
+  /** 谁在哪个会话里写的，如 claude:<会话号>。同一个会话说几遍都只算一次 */
+  session?: string;
+  /** 导入用：原样落盘，不和已有的条目合并 */
+  asIs?: boolean;
   now?: Date;
   skipSync?: boolean;
+}
+
+export interface WriteResult {
+  record: MemoryRecord;
+  /** confirmed：已经有同样的一条，给它加了一次确认；unchanged：有同样的一条，但这次不该动它 */
+  outcome: 'created' | 'confirmed' | 'unchanged';
+  /** 写的人该知道的事：为什么没动它；或者这句话以前标过失效 */
+  note?: string;
 }
 
 export interface UpdateMemoryPatch {
@@ -198,6 +213,34 @@ function dropUndefined<T extends object>(patch: T): Partial<T> {
   return Object.fromEntries(
     Object.entries(patch).filter(([, value]) => value !== undefined),
   ) as Partial<T>;
+}
+
+const EXCERPT_MAX = 2000;
+
+/** 已有的条目又被说了一遍：返回加过确认的条目；不该动它就返回原因 */
+function reaffirm(existing: MemoryRecord, input: WriteMemoryInput): MemoryRecord | string {
+  const level = input.evidence_level ?? 'agent_inferred';
+  if (existing.evidence_level === 'user_confirmed' && level !== 'user_confirmed') return '这条是本人确认过的，只有本人能改';
+  if (level === 'external' && existing.evidence_level !== 'external') return '外部来源的说法不算一次确认';
+
+  const stronger = EVIDENCE_BASE_SCORE[level] > EVIDENCE_BASE_SCORE[existing.evidence_level];
+  const again = input.session !== undefined
+    && [existing.session_pointer, ...existing.confirmed_sessions].includes(input.session);
+  if (again && !stronger) return '这个会话里已经记过一次，不重复计数';
+
+  const quote = input.evidence_excerpt.trim();
+  const quotes = existing.evidence_excerpt.includes(quote)
+    ? existing.evidence_excerpt
+    : [existing.evidence_excerpt, quote].filter(Boolean).join('\n\n');
+  return {
+    ...existing,
+    evidence_level: stronger ? level : existing.evidence_level,
+    evidence_excerpt: stronger || quotes.length <= EXCERPT_MAX ? quotes : existing.evidence_excerpt,
+    status: level === 'user_confirmed' ? 'active' : existing.status,
+    confirmations: Math.max(1, existing.confirmations) + (again ? 0 : 1),
+    confirmed_sessions: input.session && !again ? [...existing.confirmed_sessions, input.session] : existing.confirmed_sessions,
+    tags: [...new Set([...existing.tags, ...(input.tags ?? []).map((t) => t.trim()).filter(Boolean)])],
+  };
 }
 
 function readJsonLines<T>(filePath: string): T[] {
@@ -505,6 +548,11 @@ export class MemoryStore {
   }
 
   writeMemory(input: WriteMemoryInput): MemoryRecord {
+    return this.remember(input).record;
+  }
+
+  /** 写入一条记忆。已经有同样的一条，就给它加一次确认，不新建。 */
+  remember(input: WriteMemoryInput): WriteResult {
     assertNoSecrets({
       summary: input.summary,
       content: input.content,
@@ -516,10 +564,22 @@ export class MemoryStore {
     });
 
     const now = input.now ?? new Date();
-    const record = this.withLock(() => {
-      this.prepare(now);
+    const result = this.withLock((): WriteResult => {
+      const db = this.prepare(now);
       const ts = formatLocalTimestamps(now);
       const zone = input.zone ?? 'work';
+      const said = { zone, project: input.project ?? '', summary: input.summary, content: input.content };
+      const twins = input.asIs ? [] : db.listAll(now).filter((m) => repeats(said, m));
+      const recordOf = (m: SearchMemoryHit | undefined) => (m ? this.readRecordAt(db.getFilePath(m.id)!) : null);
+      const existing = recordOf(twins.find((m) => m.status !== 'superseded'));
+      if (existing) {
+        const next = reaffirm(existing, input);
+        if (typeof next === 'string') return { record: existing, outcome: 'unchanged', note: next };
+        this.saveRecord(next, existing.file_path!, now);
+        return { record: next, outcome: 'confirmed' };
+      }
+      const retired = recordOf(twins[0]);
+
       const id = input.id?.trim() || generateMemoryId(now);
       const effectiveFrom = input.effective_from ?? ts.effectiveFrom;
       const yearMonth = /^\d{4}-\d{2}/.test(effectiveFrom)
@@ -546,23 +606,30 @@ export class MemoryStore {
         superseded_by: null,
         superseded_reason: null,
         superseded_by_agent: null,
-        session_pointer: input.session_pointer ?? null,
+        session_pointer: input.session_pointer ?? input.session ?? null,
         content: input.content.trim(),
         evidence_excerpt: input.evidence_excerpt.trim(),
         extra_fields: input.extra_fields,
       };
 
-      const filePath = getMemoryFilePath(this.homeDir, zone, yearMonth, id);
-      writeFileAtomic(filePath, serializeMemoryFile(record));
-      record.file_path = filePath;
-      this.refreshDerived(record, filePath, now);
-      return record;
+      this.saveRecord(record, getMemoryFilePath(this.homeDir, zone, yearMonth, id), now);
+      return {
+        record,
+        outcome: 'created',
+        ...(retired ? { note: `同样的话 ${retired.superseded_at ?? '以前'} 标过失效（${retired.superseded_reason ?? '没写原因'}）` } : {}),
+      };
     });
 
-    if (!input.skipSync) {
+    if (!input.skipSync && result.outcome !== 'unchanged') {
       this.autoSync();
     }
-    return record;
+    return result;
+  }
+
+  private saveRecord(record: MemoryRecord, filePath: string, now: Date): void {
+    writeFileAtomic(filePath, serializeMemoryFile(record));
+    record.file_path = filePath;
+    this.refreshDerived(record, filePath, now);
   }
 
   private modifyMemory(
@@ -597,12 +664,10 @@ export class MemoryStore {
           : formatLocalTimestamps(now).yearMonth;
         nextPath = getMemoryFilePath(this.homeDir, next.zone, yearMonth, next.id);
       }
-      writeFileAtomic(nextPath, serializeMemoryFile(next));
+      this.saveRecord(next, nextPath, now);
       if (nextPath !== currentPath) {
         fs.unlinkSync(currentPath);
       }
-      next.file_path = nextPath;
-      this.refreshDerived(next, nextPath, now);
       return next;
     });
 
@@ -735,28 +800,33 @@ export class MemoryStore {
   searchMemories(input: SearchMemoriesInput, options: SearchOptions = {}): SearchMemoryHit[] {
     const now = options.now ?? new Date();
     const hits = this.withLock(() => this.prepare(now).search(input, now));
-    if (options.recordRead !== false && hits.length > 0) {
-      this.appendLog(this.paths.readsLogPath, {
-        timestamp: formatLocalTimestamps(now).createdAt,
-        agent: normalizeAgentName(options.agent),
-        ids: hits.map((hit) => hit.id),
-      });
-    }
+    if (options.recordRead !== false) this.logReads(options.agent, hits, now);
     return hits;
   }
 
-  /** 为 Chorus 交接包检索相关工作区软记忆（自动排除 private 与 external，绝不泄露隐私与低信源）。 */
-  findRelevantWorkMemories(query: string, limit = 5, now: Date = new Date()): SearchMemoryHit[] {
+  private logReads(agent: string | undefined, hits: SearchMemoryHit[], now: Date): void {
+    if (hits.length === 0) return;
+    this.appendLog(this.paths.readsLogPath, {
+      timestamp: formatLocalTimestamps(now).createdAt,
+      agent: normalizeAgentName(agent),
+      ids: hits.map((hit) => hit.id),
+    });
+  }
+
+  /** 交接包要带的软记忆：只从工作区里挑，私人区和外部来源的不参与；不相关就一条不带。 */
+  findRelevantWorkMemories(topic: Topic, limit = 5, options: SearchOptions = {}): SearchMemoryHit[] {
     if (!fs.existsSync(this.paths.workDir)) {
       return [];
     }
-    const hits = this.searchMemories(
-      { query, zone: 'work', include_superseded: false, limit: Math.min(limit * 2, 15) },
-      { recordRead: true, agent: 'chorus-handoff', now },
+    const now = options.now ?? new Date();
+    const all = this.withLock(() => this.prepare(now).listAll(now));
+    const hits = pickRelevant(
+      topic,
+      all.filter((m) => m.zone === 'work' && m.status === 'active' && m.evidence_level !== 'external'),
+      limit,
     );
-    return hits
-      .filter((h) => h.status === 'active' && h.evidence_level !== 'external')
-      .slice(0, limit);
+    if (options.recordRead !== false) this.logReads(options.agent ?? 'chorus-handoff', hits, now);
+    return hits;
   }
 
   getBootstrapPayload(agentName: string): BootstrapPayload {

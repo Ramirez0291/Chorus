@@ -233,8 +233,7 @@ export async function runBridge(opts: BridgeOptions): Promise<void> {
       (p) => {
         const taskId = optStr(p, 'taskId');
         if (!taskId || !TASK_ID.test(taskId)) throw new BadRequest('taskId 不对', 'taskId');
-        const detail = views.task(taskId);
-        return memoryCtrl.relevantForQuery(`${detail.title} ${detail.goal}`, optInt(p, 'limit') ?? 5);
+        return memoryCtrl.relevantForTask(views.task(taskId), optInt(p, 'limit') ?? 5);
       },
     ],
     ['personasOverview', () => memoryCtrl.personasOverview()],

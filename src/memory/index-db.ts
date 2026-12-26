@@ -243,6 +243,20 @@ export class IndexDb {
       .all() as unknown as ShallowItem[];
   }
 
+  /** 全部条目，可信的在前，同样可信的早写的在前 */
+  listAll(now: Date): SearchMemoryHit[] {
+    const rows = this.db
+      .prepare(`
+        SELECT *, trust AS score FROM (
+          SELECT m.*, trust_score(m.evidence_level, m.confirmations, m.effective_from, m.status, ?) AS trust
+          FROM memories_meta AS m
+        )
+        ORDER BY trust DESC, created_at ASC, id ASC
+      `)
+      .all(now.getTime()) as unknown as MetaRow[];
+    return rows.map(toSearchMemoryHit);
+  }
+
   count(): number {
     const row = this.db.prepare('SELECT COUNT(*) AS total FROM memories_meta').get() as {
       total: number;

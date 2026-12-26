@@ -211,8 +211,8 @@ export async function runMemoryCliCommand(
         if (!MEMORY_ZONES.includes(zone)) {
           throw new ChorusError('invalid_input', `--zone 只能是 ${MEMORY_ZONES.join(' / ')}`);
         }
-        const record = withMemoryStore(home, (s) =>
-          s.writeMemory({
+        const { record, outcome } = withMemoryStore(home, (s) =>
+          s.remember({
             summary,
             content,
             type,
@@ -224,7 +224,11 @@ export async function runMemoryCliCommand(
             source_agent: values.agent ?? 'human',
           }),
         );
-        out(values.json, record, () => `已写入记忆 ${record.id}（${record.zone}/${record.type}）`);
+        out(values.json, record, () =>
+          outcome === 'created'
+            ? `已写入记忆 ${record.id}（${record.zone}/${record.type}）`
+            : `已经有同样的一条，给它加了一次确认：${record.id}（确认 ${record.confirmations} 次）`,
+        );
         return 0;
       }
 

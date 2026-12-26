@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { runDoctor } from '../core/doctor.js';
+import { topicOf } from '../core/topic.js';
 import { ChorusError } from '../core/types.js';
 import { importMemoryLibrary, type ImportSourceKind } from '../memory/migrate.js';
 import { isCustomNonDefaultMemoryHome } from '../memory/paths.js';
@@ -206,10 +207,11 @@ export class MemoryBridgeController {
     return records.slice(0, 200).map((m) => toMemoryItemView(m, now));
   }
 
-  relevantForQuery(query: string, limit = 5): MemoryItemView[] {
+  /** 派这个任务时会带上哪几条。只是看看，不算读过 */
+  async relevantForTask(task: { title: string; goal: string; repoPath: string | null }, limit = 5): Promise<MemoryItemView[]> {
     if (!existsSync(this.store.paths.workDir)) return [];
     const now = this.now();
-    const hits = this.store.findRelevantWorkMemories(query, limit, now);
+    const hits = this.store.findRelevantWorkMemories(await topicOf(task), limit, { recordRead: false, now });
     const out: MemoryItemView[] = [];
     for (const h of hits) {
       const full = this.store.getMemory(h.id);

@@ -169,6 +169,7 @@ function importFromMem0sysStore(
           evidence_excerpt: parsed.evidence_excerpt,
           session_pointer: parsed.session_pointer,
           extra_fields: parsed.extra_fields,
+          asIs: true,
           now,
           skipSync: true,
         });
@@ -370,6 +371,7 @@ function importFromV0Store(
             v0_slug: slug,
             v0_sources: sources,
           },
+          asIs: true,
           now,
           skipSync: true,
         });

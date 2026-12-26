@@ -9,6 +9,7 @@ import { runGates, type GateResult } from './core/gates.js';
 import { isAlive } from './core/proc.js';
 import { parseReport } from './core/report.js';
 import { isChat, type ChorusStore } from './core/store.js';
+import { topicOf } from './core/topic.js';
 import { peersOf } from './core/workflow.js';
 import {
   BOARD_BODY_MAX,
@@ -28,6 +29,7 @@ import {
 import * as realWorktree from './core/worktree.js';
 import { loadPersonaBody, personaNameOf } from './memory/config.js';
 import { resolveMemoryHome } from './memory/paths.js';
+import type { Topic } from './memory/relevance.js';
 import { MemoryStore } from './memory/store.js';
 import { picksUpMail } from './relay.js';
 
@@ -258,7 +260,7 @@ async function runClaimed(store: ChorusStore, dispatch: Dispatch, opts: ExecuteO
   };
 
   // ---- 3. 交接包（按设置附带相关工作区软记忆与目标 Agent 人格）+ 运行；续会话失败就丢游标，用新会话重来 ----
-  const loadHandoffMemoryContext = (): { softMemories: HandoffSoftMemory[]; persona: HandoffPersona | null } => {
+  const loadHandoffMemoryContext = (topic: Topic): { softMemories: HandoffSoftMemory[]; persona: HandoffPersona | null } => {
     const memoryDir = resolveMemoryHome({ chorusHome: home });
     if (!existsSync(memoryDir)) return { softMemories: [], persona: null };
     const cfg = loadConfig(home);
@@ -272,10 +274,9 @@ async function runClaimed(store: ChorusStore, dispatch: Dispatch, opts: ExecuteO
     try {
       let softMemories: HandoffSoftMemory[] = [];
       if (cfg.memory.injectIntoHandoff && cfg.memory.handoffMaxMemories > 0) {
-        const hits = memStore.findRelevantWorkMemories(
-          `${task.title} ${task.goal}`,
-          cfg.memory.handoffMaxMemories,
-        );
+        // 续会话的交接包不带软记忆，也就不算读过
+        const resuming = store.getProviderSession(taskId, dispatch.vendor, dispatch.profile)?.nativeSessionId;
+        const hits = memStore.findRelevantWorkMemories(topic, cfg.memory.handoffMaxMemories, { recordRead: !resuming });
         softMemories = hits.map((h) => ({
           id: h.id,
           summary: h.summary,
@@ -309,7 +310,7 @@ async function runClaimed(store: ChorusStore, dispatch: Dispatch, opts: ExecuteO
 
   let memCtx: ReturnType<typeof loadHandoffMemoryContext>;
   try {
-    memCtx = loadHandoffMemoryContext();
+    memCtx = loadHandoffMemoryContext(await topicOf(task));
   } catch (err) {
     return fail(`无法准备记忆与 Agent 指令：${err instanceof Error ? err.message : String(err)}`);
   }

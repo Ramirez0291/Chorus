@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -334,6 +335,9 @@ export function createChorusMcpServer(options: McpOptions = {}): {
 
   // ---- 集中本地记忆与人格工具（来自 mem0sys 深度融合）----
 
+  // 同一个会话里反复记的一句话只算一次。没报会话号的客户端（Codex、agy），一个 MCP 进程当一个会话
+  const saidIn = `${agentName}:${sessionId ?? randomUUID()}`;
+
   server.registerTool(
     'memory_bootstrap',
     {
@@ -381,14 +385,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
     async (args) => {
       try {
         const memStore = getMemoryStore();
-        const similar = memStore
-          .searchMemories(
-            { query: args.summary, project: args.project, limit: 3 },
-            { recordRead: false },
-          )
-          .map((hit) => ({ id: hit.id, summary: hit.summary, status: hit.status }));
-
-        const record = memStore.writeMemory({
+        const { record, outcome, note } = memStore.remember({
           summary: args.summary,
           content: args.content,
           type: args.type,
@@ -398,19 +395,32 @@ export function createChorusMcpServer(options: McpOptions = {}): {
           evidence_excerpt: args.evidence_excerpt,
           evidence_level: args.evidence_level ?? 'agent_inferred',
           source_agent: agentName,
+          session: saidIn,
         });
 
         let text = JSON.stringify(
           {
-            status: 'saved',
+            status: outcome === 'created' ? 'saved' : outcome,
             id: record.id,
             zone: record.zone,
             project: record.project,
             summary: record.summary,
+            ...(outcome === 'created' ? {} : { confirmations: record.confirmations }),
           },
           null,
           2,
         );
+        if (outcome !== 'created') {
+          text += outcome === 'confirmed' ? '\n\n已经有同样的一条，给它加了一次确认，没有新建。' : `\n\n已经有同样的一条，没有新建，也没有改它：${note}。`;
+          return textResult(text);
+        }
+        if (note) text += `\n\n${note}。如果你只是又读到了旧消息，用 memory_deprecate 把刚写的这条标失效。`;
+
+        const similar = memStore
+          .searchMemories({ query: args.summary, project: args.project, limit: 4 }, { recordRead: false })
+          .filter((hit) => hit.id !== record.id)
+          .slice(0, 3)
+          .map((hit) => ({ id: hit.id, summary: hit.summary, status: hit.status }));
         if (similar.length > 0) {
           text += `\n\n相似的已有记忆：\n${wrapWithDataBoundary(JSON.stringify(similar, null, 2))}`;
         }
