@@ -126,8 +126,9 @@ export async function waitForBell(store: ChorusStore, home: string, opts: WaitOp
   for (;;) {
     const now = Date.now();
     if (hostPid && !isAlive(hostPid)) return { why: 'host_gone' };
-    if (now - scanned >= SCAN_MS) {
-      // runner 自己崩了不会留通知，得有人去看一眼
+    // runner 自己崩了不会留通知，得有人去看一眼。只有窗口的门铃能看：shell 里的 wait 可能关在沙箱里，
+    // 看不见外面的进程，会把活着的当成没了。那边等到点了，由 MCP 的查询工具来看
+    if (windowId && now - scanned >= SCAN_MS) {
       scanOrphans(store, opts.taskIds());
       scanned = now;
       version = NaN;

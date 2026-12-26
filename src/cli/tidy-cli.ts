@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline/promises';
-import { insideWorker } from '../core/proc.js';
+import { atTerminal } from '../core/proc.js';
 import { ChorusStore } from '../core/store.js';
 import { ChorusError, VENDORS } from '../core/types.js';
 import type { EvidenceLevel, SearchMemoryHit } from '../memory/schema.js';
@@ -96,7 +96,7 @@ export async function tidyCommand(mem: MemoryStore, home: string, opts: { dryRun
   }
   console.log(`${tally(open)}。`);
 
-  if (opts.dryRun || insideWorker() || !process.stdin.isTTY || !process.stdout.isTTY) {
+  if (opts.dryRun || !atTerminal()) {
     console.log(open.map((s, i) => `\n${pairText(s, i, open.length)}`).join('\n'));
     console.log('\n留哪条由本人定：在终端里运行 chorus memory tidy，或者打开桌面应用的记忆页。');
     return 0;

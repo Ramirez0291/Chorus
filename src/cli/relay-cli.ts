@@ -61,7 +61,7 @@ export async function waitInShell(store: ChorusStore, home: string, ids: string[
   const taskIds = [...new Set(ids.flatMap((id) => (plans.has(id) ? workflowStatus(store, id).steps.map((s) => s.taskId) : [store.getTask(id).taskId])))];
   const heard = await waitForBell(store, home, { taskIds: () => taskIds, deadline: Date.now() + timeoutMs, settleMs: 1000, graceMs: 3000 });
   if (heard.why === 'ring') return { code: 0, why: heard.why, text: heard.text };
-  return { code: 1, why: heard.why, text: heard.why === 'timeout' ? '到时间了，还没有动静' : '没有在跑的派遣，也没有未读通知，不用等' };
+  return { code: 1, why: heard.why, text: heard.why === 'timeout' ? '到时间了，还没有动静。先看一眼进展，再决定要不要接着等' : '没有在跑的派遣，也没有未读通知，不用等' };
 }
 
 const HOOK_ACTION: Record<HookResult['action'], string> = {

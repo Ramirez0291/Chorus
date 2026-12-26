@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { runDoctor } from '../core/doctor.js';
+import { atTerminal } from '../core/proc.js';
 import { ChorusError } from '../core/types.js';
+import { claudeHookState } from '../hook.js';
 import { importMemoryLibrary, type ImportSourceKind } from '../memory/migrate.js';
 import { isCustomNonDefaultMemoryHome } from '../memory/paths.js';
 import {
@@ -72,6 +74,16 @@ function withMemoryStore<T>(home: string, fn: (store: MemoryStore) => T): T {
   } finally {
     store.close();
   }
+}
+
+const whoami = (values: MemoryCliValues): string => values.agent ?? (atTerminal() ? 'human' : 'cli');
+
+// 本人确认过的条目只有本人能动，和审批一个规矩
+function ownerOnly(store: MemoryStore, id: string): MemoryStore {
+  if (!atTerminal() && store.getMemory(id)?.evidence_level === 'user_confirmed') {
+    throw new ChorusError('human_only', `${id} 是本人确认过的，只有本人能改：在真实终端里运行这条命令，或者打开桌面应用的记忆页`);
+  }
+  return store;
 }
 
 function buildSyncTargets(values: MemoryCliValues): Record<string, string | null> | undefined {
@@ -164,6 +176,9 @@ export async function runMemoryCliCommand(
       } else {
         lines.push('下一步：运行 `chorus sync` 把人格和浅层记忆同步到各 Agent 指令文件（清理旧 mem0sys 块加 `--remove-legacy`）。');
       }
+      if (result.registeredAgents.includes('claude') && claudeHookState(home) !== 'installed') {
+        lines.push('要让派出去的活有动静时叫醒空闲的 Claude Code 窗口：运行 `chorus hook claude`（会改它的 settings.json，先备份）。');
+      }
       return lines.join('\n');
     });
     return 0;
@@ -213,7 +228,7 @@ export async function runMemoryCliCommand(
         if (!MEMORY_ZONES.includes(zone)) {
           throw new ChorusError('invalid_input', `--zone 只能是 ${MEMORY_ZONES.join(' / ')}`);
         }
-        const { record, outcome } = withMemoryStore(home, (s) =>
+        const { record, outcome, note } = withMemoryStore(home, (s) =>
           s.remember({
             summary,
             content,
@@ -222,14 +237,17 @@ export async function runMemoryCliCommand(
             project: values.project ?? '',
             tags: values.tag ?? [],
             evidence_excerpt: values.evidence?.trim() || '命令行手动录入',
-            evidence_level: 'user_confirmed',
-            source_agent: values.agent ?? 'human',
+            // 本人亲手敲的才算本人确认。Agent 的 shell 里写的，和 memory_write 一样最高算本人口述
+            evidence_level: atTerminal() ? 'user_confirmed' : 'user_said',
+            source_agent: whoami(values),
           }),
         );
         out(values.json, record, () =>
           outcome === 'created'
             ? `已写入记忆 ${record.id}（${record.zone}/${record.type}）`
-            : `已经有同样的一条，给它加了一次确认：${record.id}（确认 ${record.confirmations} 次）`,
+            : outcome === 'confirmed'
+              ? `已经有同样的一条，给它加了一次确认：${record.id}（确认 ${record.confirmations} 次）`
+              : `已经有同样的一条，没有新建，也没有改它：${record.id}（${note}）`,
         );
         return 0;
       }
@@ -305,7 +323,9 @@ export async function runMemoryCliCommand(
       }
 
       case 'confirm': {
-        const rec = withMemoryStore(home, (s) => s.confirmMemory(need(rest[0], '<id>')));
+        const id = need(rest[0], '<id>');
+        if (!atTerminal()) throw new ChorusError('human_only', '本人确认要亲手做：在真实终端里运行这条命令，或者在桌面应用的记忆页点「本人确认」');
+        const rec = withMemoryStore(home, (s) => s.confirmMemory(id));
         out(values.json, rec, () => `${rec.id} 已标记为本人确认（user_confirmed）`);
         return 0;
       }
@@ -313,11 +333,11 @@ export async function runMemoryCliCommand(
       case 'deprecate': {
         const id = need(rest[0], '<id>');
         const rec = withMemoryStore(home, (s) =>
-          s.deprecateMemory({
+          ownerOnly(s, id).deprecateMemory({
             id,
             reason: values.reason?.trim() || '命令行标为失效',
             supersededBy: values['superseded-by'],
-            actorAgent: 'human',
+            actorAgent: whoami(values),
             isAgentCall: false,
           }),
         );
@@ -326,7 +346,8 @@ export async function runMemoryCliCommand(
       }
 
       case 'restore': {
-        const rec = withMemoryStore(home, (s) => s.restoreMemory(need(rest[0], '<id>')));
+        const id = need(rest[0], '<id>');
+        const rec = withMemoryStore(home, (s) => ownerOnly(s, id).restoreMemory(id));
         out(values.json, rec, () => `${rec.id} 已恢复为 active`);
         return 0;
       }
@@ -337,14 +358,14 @@ export async function runMemoryCliCommand(
         if (!MEMORY_ZONES.includes(zone)) {
           throw new ChorusError('invalid_input', `--zone 只能是 ${MEMORY_ZONES.join(' / ')}`);
         }
-        const rec = withMemoryStore(home, (s) => s.moveZone(id, zone));
+        const rec = withMemoryStore(home, (s) => ownerOnly(s, id).moveZone(id, zone));
         out(values.json, rec, () => `${rec.id} 已移动到 ${rec.zone} 区`);
         return 0;
       }
 
       case 'delete': {
         const id = need(rest[0], '<id>');
-        const ok = withMemoryStore(home, (s) => s.deleteMemory(id));
+        const ok = withMemoryStore(home, (s) => ownerOnly(s, id).deleteMemory(id));
         if (!ok) throw new ChorusError('not_found', `未找到记忆 ${id}`);
         out(values.json, { deleted: true, id }, () => `已删除记忆 ${id}`);
         return 0;

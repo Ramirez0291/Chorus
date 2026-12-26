@@ -9,7 +9,7 @@ import { buildHandoff } from '../core/context.js';
 import { defaultHome } from '../core/db.js';
 import { recordActivity } from '../core/activity.js';
 import { resolveWorker } from '../core/mail.js';
-import { insideWorker } from '../core/proc.js';
+import { atTerminal, insideWorker } from '../core/proc.js';
 import { ChorusStore } from '../core/store.js';
 import { peersOf } from '../core/workflow.js';
 import { BOARD_KINDS, ChorusError, VENDORS, type BoardKind, type DispatchMode, type Vendor } from '../core/types.js';
@@ -37,6 +37,7 @@ const HELP = `chorus —— 跨厂商 Agent 协作、人格设定与集中本地
   chorus memory list [--zone work|private] [--type T] [--status active|superseded|disputed] [--project P] [--today]
   chorus memory search <query> [--project P] [--zone Z] [--type T] [--include-superseded] [--limit N]
   chorus memory get <id> | confirm <id> | deprecate <id> [--reason R] | restore <id> | move <id> --zone Z | delete <id>
+                                           本人确认过的条目，只能在真实终端或桌面应用里改
   chorus memory tidy [--dry-run] [--ask codex|agy|claude]
                                            合并一字不差的，再把说法相反、可能重复的一对一对给你看（每天也会自动整理一次）
                                            --ask 请一家先看看可能重复的，它只提建议
@@ -208,8 +209,8 @@ function out(values: Values, data: unknown, human?: () => string): void {
 }
 
 async function confirmByHuman(approvalId: string, verb: string): Promise<boolean> {
-  // 人类授权必须在真实终端里亲手确认；Agent 的 shell 没有 TTY，会在这里被挡住
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
+  // 人类授权必须在真实终端里亲手确认
+  if (!atTerminal()) return false;
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     const answer = await rl.question(`要${verb} ${approvalId}，请再输入一遍这个审批 id 确认：`);

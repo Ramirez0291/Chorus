@@ -44,7 +44,7 @@ async function agent(over: { worker?: boolean } = {}) {
   await Promise.all([server.connect(a), client.connect(b)]);
   closing.push(() => store.close(), () => server.close(), () => client.close());
   return async (name: string, args: Record<string, unknown> = {}) =>
-    ((await client.callTool({ name, arguments: args })) as { content: { text: string }[] }).content[0]!.text;
+    ((await client.callTool({ name, arguments: args })) as { content: { text: string }[] }).content.map((c) => c.text).join('\n\n');
 }
 
 const fact = (summary: string, over: Record<string, unknown> = {}) => ({ summary, content: summary, type: 'fact', project: 'shop', evidence_excerpt: '原话', evidence_level: 'user_said', ...over });
@@ -101,7 +101,7 @@ describe('Agent 搜记忆', () => {
   });
 });
 
-describe('开工时顺手整理', () => {
+describe('窗口当天第一次用记忆，顺手整理', () => {
   it('主窗口加载记忆时整理一遍，有拿不准的提一句；worker 不整理也不提', async () => {
     const [a, b] = [put('价格含税', 5), put('价格含税。', 3)];
     vercel();
@@ -118,6 +118,22 @@ describe('开工时顺手整理', () => {
     expect(news).toContain('1 对说法相反');
     expect(news).toContain('chorus memory tidy');
     expect(await call('memory_bootstrap')).not.toContain('顺口提一句');
+  });
+
+  it('命令行窗口不来加载：当天第一次搜或记的时候整理，之后不再重算', async () => {
+    const [a, b] = [put('价格含税', 5), put('价格含税。', 3)];
+    const call = await agent();
+    const recount = vi.spyOn(mem, 'suggestions');
+    expect(await call('memory_search', { query: '价格' })).toContain('"count": 1');
+    expect([statusOf(a.id), statusOf(b.id)].sort()).toEqual(['active', 'superseded']);
+    vercel();
+    await call('memory_search', { query: '价格' });
+    expect(recount).toHaveBeenCalledTimes(1);
+
+    // 另一个窗口记一条：结果照旧，要提的话另起一段
+    const text = await (await agent())('memory_write', fact('发货单每天下午三点打印'));
+    expect(JSON.parse(text.split('\n\n')[0]!)).toMatchObject({ status: 'saved' });
+    expect(text).toContain('## 顺口提一句\n记忆里有 1 对说法相反');
   });
 });
 

@@ -31,7 +31,7 @@ Chorus 通过会话和近期任务识别仓库，在本地索引中保留近期�
 |---|---|
 | 请 Claude 只读复核这个方案，指出最容易失败的一步。 | 建一个任务，调用一次只读执行 |
 | 按定下的接口，让 Codex 实现后端，Claude 实现前端，允许各自在独立分支修改。先让我看两边的检查结果。 | 建两个无依赖步骤，分别设置写入权限和检查命令，并行启动，保留两个分支 |
-| 让守塔人和领航员分别推演灯塔熄灭后的行动。两人都回答后，由记录员整理冲突，保留分歧。 | 两个角色独立执行，记录员接收双方结论 |
+| 让守塔人和领航员分别推演灯塔熄灭后的行动。两人都回答后，由记录员整理冲突，保留分歧。 | 两个角色独立执行，都答完了记录员自己开工，接收双方结论 |
 | 昨天灯塔那组角色讨论到哪里了？ | 查询计划和各步结果，列出仍需决定的事项 |
 
 ### 在 ChatGPT Work 和 Claude Cowork 里工作
@@ -67,10 +67,34 @@ Work 默认使用当前环境提供的 `CODEX_THREAD_ID`。没有会话编号时
 ```
 
 1. 主 Agent 调用 `chorus_workflow_run`，传入 `{"workflow_id":"lighthouse-01","steps":["keeper","pilot"]}`。默认只读。重复请求复用已有执行。
-2. 调用 `chorus_workflow_status`，传入 `{"workflow_id":"lighthouse-01"}`。省略编号可找回最近 50 份计划。追问、审批、结果待核对或失败时先处理对应任务。
-3. 记录员就绪后，主 Agent 再调用 `chorus_workflow_run`，传入 `{"workflow_id":"lighthouse-01","steps":["scribe"]}`。打开其他主窗口后也可以接续。关闭主窗口不会自动启动下一批。
+2. 两个人都答完，记录员自己开工。后答完的那一步收尾时会看一眼计划，前置都做完的只读步骤当场启动。没有常驻进程，主窗口关了也照样往下走。
+3. 调用 `chorus_workflow_status`，传入 `{"workflow_id":"lighthouse-01"}` 看进展，换一个主窗口也能查。省略编号可找回最近 50 份计划。追问、审批、结果待核对或失败时先处理对应任务。
+
+有两种步骤不会自己启动，要主窗口得到你的授权，再调一次 `chorus_workflow_run`：修改代码的（`mode: "write"`），和逐字交接原文的（`handoff: "full"`）。每份计划还有派遣上限，默认 12 次，你亲手启动的也算在内。到了上限，自动接力就停下来通知主窗口，剩下的由你决定。开关和上限在「设置」里，叫「自动接力」和「每份计划的派遣上限」。某一份计划想收得更紧，写上 `max_dispatches`。
 
 每份计划最多 12 步，编号使用英文字母、数字、下划线和短横线。前置步骤须先定义。修改代码需要计划指定 `repo_path`、步骤指定 `mode: "write"`，且主 Agent 在用户授权后显式传入 `allow_write: true`。各分支不会自动合并，下游也不会自动获得合并后的文件树。失败后如需重试，核对原因并使用原任务编号重新执行，必要时重新提供上游结论。
+
+### 派出去以后，谁来叫你
+
+Claude Code 的窗口可以装一个门铃：
+
+```powershell
+node dist/cli/index.js hook claude             # 先看看要改什么，加 --dry-run；不要了，加 --remove
+```
+
+它往 Claude Code 的 `settings.json` 里加一条 Stop 钩子，动手前先备份，别的钩子不碰。以后窗口每说完一轮，后台就有一个等待进程盯着这个窗口派出去的活。活干完了、有追问、在等审批、失败了，或者轮到写入步骤，它会把空闲的窗口叫醒。中间某一步做完、后面还在自己跑的，不来打扰。门铃只敲门，通知由窗口自己去取，敲了没人应也不会丢。
+
+Codex 和 Antigravity 的窗口没有这种钩子。派活的时候，Chorus 会把 `chorus wait <计划或任务>` 这条命令一起交给它，在 shell 里跑着，有动静就返回，默认最多等 10 分钟。
+
+通知认窗口：A 窗口派的活，B 窗口只看得到还有几条没取，拿不走。原来的窗口关了，同一家客户端在同一个项目里新开的窗口会接手。
+
+桌面应用开着的话，「需要你」里还有停工提醒：计划开了工、没做完，也没有谁在跑，3 分钟没动静说一次，之后每 10 分钟一次，最多 3 次。
+
+### 让 worker 互相问
+
+worker 拿不准的事，可以在回报里写给同事。收件人填步骤编号，不在计划里的任务填 `codex`、`claude` 或 `agy`。比如做界面的 `ui` 想知道价格是不是整数分，写给 `api`，`api` 就续着自己原来的会话醒来回答，答案送回去，`ui` 接着干。你也可以点名：主窗口用 `chorus_board_post` 的 `to`，终端里在 `chorus post` 后面加 `--to api`。
+
+这样被叫醒的一律只读，次数也算进派遣上限。写入步骤等到了回复，不会自己接着改代码，要由主窗口用 `mode: "write"` 再派一次。
 
 ### 决定把哪些内容交给下一位
 
@@ -113,16 +137,20 @@ Work 默认使用当前环境提供的 `CODEX_THREAD_ID`。没有会话编号时
 - **双层会话游标**：在本地 SQLite 里记下每家模型的原生 session ID 和已经同步到的布告板位置。同一个任务再找同一家时，尽量续上原生会话、只推漏掉的那段增量；续不上就老实丢游标重开并写明，不混着糊弄人。
 - **硬范式下沉成门禁，别光靠“向提示词祈祷”**：任务上直接挂确定性门禁（`gates`，比如单测、typecheck、lint），退出码非 0 直接打回，上下文再长也不会“忘了”。
 
+补丁只管不翻车，不管往前走。早先 Worker 干完只留一条通知，主窗口不来问，下一步就不动，说是接力，棒子得靠人一趟一趟递。后来看到 [Alma](https://github.com/yetone/alma) 的做法，活干完就去叫醒该接手的人，才补上缺的这一圈：就绪的只读步骤自己启动，布告板条目能写给指定的 Worker，主窗口有了门铃。写代码、批审批、合分支，照旧等人。
+
 ### 2. 集中本地记忆：人看得懂，密钥写不进去
 
 默认存在 `~/.chorus/memory/`（可用 `CHORUS_HOME` / `--home` 改根目录，或用 `CHORUS_MEMORY_HOME` 单独指定记忆目录）：
 
 - **纯 Markdown 是唯一真相源**：一条记忆就是一个带 YAML frontmatter 的 `.md` 文件，随时能直接打开编辑或用 git 备份。`.index/search.db` 只是 SQLite FTS5 索引缓存，删了随时重建。
-- **治好中日文搜不到双字词的毛病**：自建 `unicode61` + 2-gram/1-gram CJK 预切分，像「窄屏」「采购」「楽天」这种 SQLite 默认 trigram 搜不到的词都能稳稳命中。
+- **治好中日文搜不到双字词的毛病**：自建 `unicode61` + 2-gram/1-gram CJK 预切分，像「窄屏」「采购」「楽天」这种 SQLite 默认 trigram 搜不到的词都能稳稳命中。换个说法也有办法：记的时候把别的叫法写进标签，搜的时候用 `|` 隔开几种说法，比如 `手机端 金额 | 窄屏 价格`。
 - **`work` / `private` 双分区**：私人区的东西严格锁在本机，绝不会混进代码派遣的交接包里。
-- **确定性信任分**：`本人确认 (100)` > `本人口述 (85)` > `Agent 推断 (65)` > `外部导入 (55)` > `外部内容 (35)`，加上跨会话确认加分、新鲜度微调和争议降权，谁该排前面算得明明白白。
+- **确定性信任分**：`本人确认 (100)` > `本人口述 (85)` > `Agent 推断 (65)` > `外部导入 (55)` > `外部内容 (35)`，加上跨会话确认加分、新鲜度微调和争议降权，谁该排前面算得明明白白。同一句话换个会话又记了一遍，不会多出一条，给旧的那条加一次确认；同一个会话里念叨几遍只算一次。
+- **交接包宁缺毋滥**：派活时先看记忆是不是这个项目的，再看说的是不是一回事，最多带 5 条，够不上就一条不带。硬约束不走这条路，照旧全带。
+- **每天整理一次**：当天第一个用到记忆的窗口，或者开着的桌面应用，会顺手整理一遍。一字不差的合并掉，多出来的只标失效、不删除。说法相反的、可能重复的列出来，等你在终端里跑 `chorus memory tidy`，或者在桌面端「记忆 → 整理建议」里一对一对定。拿不准的可以先请一家模型看看（`--ask codex`，也能在设置里选好哪家每天看一次，默认不问），它只能留下看法。你确认过的条目，只有你能改，Agent 在自己的 shell 里敲命令也不行，要在真实终端或者桌面应用里。
 - **12 条密钥正则硬拦截（Secret Guard）**：写记忆、改人格、存规则前全部过一遍扫描，私钥、OpenAI/Anthropic Key、GitHub Token、AWS Key、JWT、数据库连接串、中英文密码赋值，命中直接拒写，绝不落盘。
-- **软记忆与硬约束彻底劈开**：2000 字以内的浅层快照（`shallow.md`）零模型依赖即时重算，只收 `work` 区有效且非 `external` 的条目，强制包在 `<chorus-memory>` 数据边界里当“历史事实参考”，绝不和你的硬约束混在一起互相打架。
+- **软记忆与硬约束彻底劈开**：2000 字以内的浅层快照（`shallow.md`）零模型依赖即时重算，只收 `work` 区有效且非 `external` 的条目，强制包在 `<chorus-memory>` 数据边界里当“历史事实参考”，绝不和你的硬约束混在一起互相打架。后来记的说了「不再用 Vercel」，旧的那条就不进快照；分不清该听哪条的，两条都留着，提醒 Agent 先问你。
 
 ### 3. 分 Agent 人格与安全同步
 
@@ -221,8 +249,12 @@ node dist/cli/index.js setup --agent claude --sync
 # 记一条、搜一条、看今天的记忆
 node dist/cli/index.js memory write --summary "金额一律用整数分" --type decision --zone work --project shop
 node dist/cli/index.js memory search "整数分"
+node dist/cli/index.js memory search "手机端 金额 | 窄屏 价格"
 node dist/cli/index.js memory list --today
 node dist/cli/index.js memory stats
+
+# 整理记忆：说法相反、可能重复的，一对一对问你留哪条
+node dist/cli/index.js memory tidy
 
 # 看人格与同步预演
 node dist/cli/index.js persona presets
@@ -234,6 +266,12 @@ node dist/cli/index.js task create --title "窄屏价格" --goal "修好窄屏�
 node dist/cli/index.js post t_xxxxxxxx --kind contract --body "窄屏下价格和购买按钮必须同时可见"
 node dist/cli/index.js dispatch t_xxxxxxxx --tier balanced --mode write
 node dist/cli/index.js task brief t_xxxxxxxx
+
+# 装门铃；看计划走到哪了，启动写入步骤，在终端里等动静
+node dist/cli/index.js hook claude
+node dist/cli/index.js workflow status lighthouse-01
+node dist/cli/index.js workflow run shop-01 ui --allow-write
+node dist/cli/index.js wait shop-01 --timeout 30m
 ```
 
 ---
@@ -242,7 +280,9 @@ node dist/cli/index.js task brief t_xxxxxxxx
 
 光夸自己没意思，现在版本还不够完美的地方直接摊开说：
 
-- **三家适配器目前还是“一次性 CLI”**：现在走的是 `codex exec` / `agy -p` / `claude -p`，能观察（Codex）、能中断、能续会话，但**还不能半路暂停追问或中途弹审批**，Worker 只能在跑完这一轮后的回报里提出 `question` 或 `needs_approval`。升级到 `codex app-server`、`agy acp`、Claude Agent SDK 双向通道是下一步的事。
+- **三家适配器目前还是“一次性 CLI”**：现在走的是 `codex exec` / `agy -p` / `claude -p`，能观察（Codex）、能中断、能续会话，但**还不能半路暂停追问或中途弹审批**，Worker 只能在跑完这一轮后的回报里提出 `question` 或 `needs_approval`。升级到 `codex app-server`、`agy acp`、Claude Agent SDK 双向通道是下一步的事。问同事也一样，跑完这一轮，话才送得出去。
+- **门铃只有 Claude Code 有**：Codex 和 Antigravity 的窗口得自己跑着 `chorus wait`。Claude Code 那边也不能一直叫，你不说话的时候，最多连着叫醒 8 次。脚本里的 `claude -p` 装了门铃之后，会等派出去的活有了结果才退出。
+- **矛盾和重复靠规则认，认不全**：「不再用 Vercel」「改成 Cloudflare」这种写明白的，认得出来。拐着弯说的会漏，运气好会列进“可能重复”。用词完全不一样的两条，说的是同一件事也看不出来，这里没接向量检索。
 - **worktree 故意不自动合也不自动删**：每次写派遣的成果落在 `chorus/<task>/d<n>` 分支，目录在 `~/.chorus/worktrees/`。验收完自己 `git merge`，麻烦一点，但心里踏实。
 - **桌面应用目前只有 Windows 版（WinUI 3）**：底层 CLI、MCP、数据层和 `chorus bridge` 都是跨平台的，macOS / Linux 想套小窗口的话得另写壳。另外托盘图标第一次可能会躲进任务栏的 `^` 折叠区，手动拖出来就行；如果 Node 是只在某个终端里临时加进 PATH 的，在设置里手填一下路径。
 - **别盲从架构洁癖**：

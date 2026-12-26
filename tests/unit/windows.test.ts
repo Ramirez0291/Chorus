@@ -4,11 +4,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { insideWorker, workerEnv } from '../../src/core/proc.js';
 import { ChorusStore } from '../../src/core/store.js';
 import type { Notification, Vendor } from '../../src/core/types.js';
 import { createChorusMcpServer, type McpOptions } from '../../src/mcp/server.js';
+
+const bell = vi.hoisted(() => ({ state: 'absent' }));
+vi.mock('../../src/hook.js', async (load) => ({ ...(await load<object>()), claudeHookState: () => bell.state }));
 
 let home: string;
 let store: ChorusStore;
@@ -49,6 +52,7 @@ beforeEach(() => {
   home = mkdtempSync(path.join(tmpdir(), 'chorus-windows-'));
   store = ChorusStore.open({ home });
   open = [];
+  bell.state = 'absent';
 });
 afterEach(async () => {
   for (const w of open) await w.client.close();
@@ -163,6 +167,43 @@ describe('worker 拉起的 MCP', () => {
     expect(env.Path).toMatch(/^\/a.*chorus-worker$/);
     expect(insideWorker({ PATH: '/usr/bin' })).toBe(false);
     expect(insideWorker({})).toBe(false);
+  });
+});
+
+describe('派出去之后', () => {
+  const STEPS = [{ id: 'api', role: 'r', vendor: 'codex', goal: 'g' }];
+  // 步骤已经派过，再启动只会返回原来那次，不会真起进程
+  async function started(w: Awaited<ReturnType<typeof window>>): Promise<string> {
+    const { data } = await w.call<{ steps: { taskId: string }[] }>('chorus_workflow_plan', { workflow_id: 'p', title: 't', goal: 'g', steps: STEPS });
+    const { taskId } = data.steps[0]!;
+    const { dispatch } = store.createDispatch({ taskId, vendor: 'codex', mode: 'read' });
+    store.markRunning(taskId, dispatch.dispatchId, { pid: 2 ** 22 + 12345 });
+    return taskId;
+  }
+
+  it('告诉没有门铃的窗口怎么等；装了门铃的、没有 shell 的不说', async () => {
+    const run = async (w: Awaited<ReturnType<typeof window>>) => (await w.call('chorus_workflow_run', { workflow_id: 'p', steps: ['api'] })).hint;
+    const claude = await window('claude', 'A');
+    await started(claude);
+    const hint = await run(claude);
+    expect(hint).toMatch(/ wait p --home /);
+    expect(hint).toContain('你会被叫醒');
+    bell.state = 'installed';
+    expect(await run(claude)).toBe('');
+    // 门铃是 Claude Code 的，别家窗口照样要自己等
+    const codex = await run(await window('codex', null));
+    expect(codex).toMatch(/ wait p --home /);
+    expect(codex).not.toContain('你会被叫醒');
+    expect(await run(await window('claude-desktop', null))).toBe('');
+  });
+
+  it('runner 崩了没留通知：主窗口来看进展时发现；worker 来看不下结论', async () => {
+    const a = await window('claude', 'A');
+    const taskId = await started(a);
+    const state = async (w: Awaited<ReturnType<typeof window>>) => (await w.call<{ steps: { state: string }[] }>('chorus_workflow_status', { workflow_id: 'p' })).data.steps[0]!.state;
+    expect(await state(await window('codex', null, { worker: true }))).toBe('running');
+    expect(await state(a)).toBe('unknown');
+    expect((await a.call('chorus_dispatch_status', { task_id: taskId })).data).toMatchObject([{ status: 'unknown' }]);
   });
 });
 

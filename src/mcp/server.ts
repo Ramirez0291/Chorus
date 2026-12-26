@@ -13,9 +13,14 @@ import { ChorusStore } from '../core/store.js';
 import { collaborationGuide, key, listWorkflows, planSchema, planWorkflow, runSteps, workflowStatus } from '../core/workflow.js';
 import { BOARD_KINDS, ChorusError, VENDORS, type ChorusWindow, type Reader } from '../core/types.js';
 import { startDetached } from '../detach.js';
+import { claudeHookState } from '../hook.js';
 import { wrapWithDataBoundary } from '../memory/shallow.js';
+import { normalizeAgentName } from '../memory/schema.js';
 import { MemoryStore } from '../memory/store.js';
+import { tidyDay } from '../memory/tidy.js';
+import { CommandBuilder, detectCliPrefix } from '../panel/commands.js';
 import { passBaton, ringWorker } from '../relay.js';
+import { scanOrphans } from '../runner.js';
 import { dailyTidy } from '../tidy.js';
 
 export interface McpOptions {
@@ -35,8 +40,8 @@ function errorResult(err: unknown) {
   return { isError: true as const, content: [{ type: 'text' as const, text: err instanceof Error ? err.message : String(err) }] };
 }
 
-function textResult(text: string) {
-  return { content: [{ type: 'text' as const, text }] };
+function textResult(text: string, more: string | null = null) {
+  return { content: [text, more].flatMap((t) => (t ? [{ type: 'text' as const, text: t }] : [])) };
 }
 
 // 布告板内容可能出自别家模型：一律包上非指令标签，防提示词注入
@@ -52,10 +57,15 @@ function brief(notes: { id: string; summary: string; status?: string; project: s
   return wrapWithDataBoundary(JSON.stringify(rows, null, 2));
 }
 
-function guard<A>(fn: (args: A) => unknown) {
+/** hint 是 Chorus 自己要补的一句话，放在数据标签外面 */
+function guard<A, R>(fn: (args: A) => R, hint?: (data: Awaited<R>, args: A) => string | null) {
   return async (args: A) => {
     try {
-      return dataResult(await fn(args));
+      const data = await fn(args);
+      const text = hint?.(data, args);
+      const res = dataResult(data);
+      if (text) res.content.push({ type: 'text' as const, text });
+      return res;
     } catch (err) {
       return errorResult(err);
     }
@@ -121,29 +131,43 @@ export function createChorusMcpServer(options: McpOptions = {}): {
     return relay.length ? { ...data, relay } : data;
   };
 
+  // 来看进展的时候，顺便看 runner 还在不在：它自己崩了不会留通知
+  const lostRunners = (taskIds: string[]): boolean => !options.worker && scanOrphans(store, taskIds).length > 0;
+
+  // 装了门铃的窗口会自己被叫醒；桌面客户端没有本机的 shell。其余的告诉它怎么等，免得反复来查
+  const howToWait = (id: string): string | null => {
+    if (options.worker || normalizeAgentName(agentName) === 'claude-desktop' || (sessionId && claudeHookState(home) === 'installed')) return null;
+    const { command } = new CommandBuilder(detectCliPrefix(loadConfig(home).panel.cliPrefix), home).build('等动静', ['wait', id]);
+    return `等结果不用反复查：在 shell 里运行下面这条，有动静就返回${sessionId ? '。放在后台跑，它结束时你会被叫醒' : ''}。\n${command}`;
+  };
+
   server.registerTool('chorus_activity', {
     description: '把 ChatGPT Work 或 Claude Cowork 的项目活动记入本机工作台，无需创建任务。client 为 work 或 cowork，project 为本机项目绝对路径，summary 仅写简短进展，files 只列本次实际改动。首次可省略 session，后续沿用返回值。不要传对话原文或文件内容。',
     inputSchema: activitySchema.shape,
   }, guard((a: z.input<typeof activitySchema>) => recordActivity(store, a)));
 
   server.registerTool('chorus_workflow_plan', {
-    description: '保存协作计划，不启动执行。workflow_id 取唯一英文短名。steps 按依赖顺序列出 id、role、vendor、goal；after 填前置步骤编号，无依赖的可并行。默认只读。handoff=full 表示交接直接上游的完整最终回复，默认 summary。写入各自独立分支，不自动合并。例：前后端并行，或不同角色推演后由记录员汇总。',
+    description: '保存协作计划，不启动执行。workflow_id 取唯一英文短名。steps 按依赖顺序列出 id、role、vendor、goal；after 填前置步骤编号，无依赖的可并行。默认只读。handoff=full 表示交接直接上游的完整最终回复，默认 summary。写入各自独立分支，不自动合并。max_dispatches 可以把自动派遣的上限收得比设置更紧。例：前后端并行，或不同角色推演后由记录员汇总。',
     inputSchema: planSchema.shape,
   }, guard((a: z.input<typeof planSchema>) => planWorkflow(store, agentName, a, me().windowId)));
 
   server.registerTool('chorus_workflow_status', {
     description: '省略编号列出最近创建的协作计划。指定 workflow_id 查看每个角色的进度、结论、产物、追问和阻塞原因。只启动 ready 步骤，review 需核对报告。不会清除通知。',
     inputSchema: { workflow_id: key.optional() },
-  }, guard((a: { workflow_id?: string }) => a.workflow_id ? workflowStatus(store, a.workflow_id) : listWorkflows(store)));
+  }, guard((a: { workflow_id?: string }) => {
+    if (!a.workflow_id) return listWorkflows(store);
+    const plan = workflowStatus(store, a.workflow_id);
+    return lostRunners(plan.steps.map((s) => s.taskId)) ? workflowStatus(store, a.workflow_id) : plan;
+  }));
 
   server.registerTool('chorus_workflow_run', {
-    description: '并行启动指定的就绪步骤，自动附带直接上游的结论和产物引用。重复调用返回已有执行。只在用户授权修改时设 allow_write。传递原文或将当前窗口可见对话放入 context 交给单个步骤时，须先获用户授权并设 allow_context。主 Agent 调 status 后决定何时启动下一批，失败用原任务单独重试。',
+    description: '并行启动指定的就绪步骤，自动附带直接上游的结论和产物引用。前置都做完后，只读的后续步骤会自己启动，写入步骤和 handoff=full 的步骤要再调用一次。重复调用返回已有执行。只在用户授权修改时设 allow_write。传递原文或将当前窗口可见对话放入 context 交给单个步骤时，须先获用户授权并设 allow_context。失败用原任务单独重试。',
     inputSchema: { workflow_id: key, steps: z.array(key).min(1).max(12), allow_write: z.boolean().optional(), allow_context: z.boolean().optional(), context: z.string().trim().min(1).max(40000).optional() },
   }, guard((a: { workflow_id: string; steps: string[]; allow_write?: boolean; allow_context?: boolean; context?: string }) => {
     const started = runSteps(store, home, a.workflow_id, a.steps, a.allow_write, undefined, a);
     adopt(workflowStatus(store, a.workflow_id).steps[0]!.taskId);
     return started;
-  }));
+  }, (started, a) => (started.some((s) => s.dispatchId !== undefined) ? howToWait(a.workflow_id) : null)));
 
   server.registerTool(
     'chorus_task_create',
@@ -285,13 +309,17 @@ export function createChorusMcpServer(options: McpOptions = {}): {
         adopt(a.task_id);
         return started;
       },
+      (_, a) => howToWait(a.task_id),
     ),
   );
 
   server.registerTool(
     'chorus_dispatch_status',
     { description: '查看任务的派遣列表（状态、结论、错误）。', inputSchema: { task_id: z.string() } },
-    guard((a: { task_id: string }) => store.listDispatches(a.task_id)),
+    guard((a: { task_id: string }) => {
+      lostRunners([a.task_id]);
+      return store.listDispatches(a.task_id);
+    }),
   );
 
   server.registerTool(
@@ -345,6 +373,16 @@ export function createChorusMcpServer(options: McpOptions = {}): {
   // 同一个会话里反复记的一句话只算一次。没报会话号的客户端（Codex、agy），一个 MCP 进程当一个会话
   const saidIn = `${agentName}:${sessionId ?? randomUUID()}`;
 
+  // 每天整理没有常驻进程，搭窗口的顺风车：当天第一次用记忆工具时做。命令行窗口的快照写在指令文件里，
+  // 多半不会来调 memory_bootstrap，所以搜和记也算。返回要跟用户提的话
+  let tidiedOn = '';
+  const tidyToday = (memStore: MemoryStore): string | null => {
+    const today = tidyDay(new Date());
+    if (options.worker || tidiedOn === today) return null;
+    tidiedOn = today;
+    return dailyTidy(store, memStore, home);
+  };
+
   server.registerTool(
     'memory_bootstrap',
     {
@@ -356,7 +394,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
       try {
         const memStore = getMemoryStore();
         // 先整理再读快照，当天第一个开工的窗口也看得到整理过的
-        const news = options.worker ? null : dailyTidy(store, memStore, home);
+        const news = tidyToday(memStore);
         const payload = memStore.getBootstrapPayload(agentName);
         const sections = [`Agent: ${payload.agent}`];
         sections.push(collaborationGuide);
@@ -395,6 +433,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
     async (args) => {
       try {
         const memStore = getMemoryStore();
+        const news = tidyToday(memStore);
         const { record, outcome, note, conflicts = [] } = memStore.remember({
           summary: args.summary,
           content: args.content,
@@ -422,7 +461,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
         );
         if (outcome !== 'created') {
           text += outcome === 'confirmed' ? '\n\n已经有同样的一条，给它加了一次确认，没有新建。' : `\n\n已经有同样的一条，没有新建，也没有改它：${note}。`;
-          return textResult(text);
+          return textResult(text, news);
         }
         if (note) text += `\n\n${note}。如果你只是又读到了旧消息，用 memory_deprecate 把刚写的这条标失效。`;
 
@@ -442,7 +481,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
           .filter((hit) => !known.has(hit.id))
           .slice(0, 3);
         if (similar.length > 0) text += `\n\n相似的已有记忆：\n${brief(similar)}`;
-        return textResult(text);
+        return textResult(text, news);
       } catch (err) {
         return errorResult(err);
       }
@@ -466,6 +505,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
     async (args) => {
       try {
         const memStore = getMemoryStore();
+        const news = tidyToday(memStore);
         const hits = memStore.searchMemories(args, { agent: agentName });
         const payload = {
           count: hits.length,
@@ -485,7 +525,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
         let text = wrapWithDataBoundary(JSON.stringify(payload, null, 2));
         if (hits[0]?.partial) text += '\n\n没有一条全对上，这些只对上了一部分词，可能不相干。';
         if ((!hits.length || hits[0]!.partial) && !/[|｜]/.test(args.query)) text += '\n\n想想这件事还会怎么说，把几种说法用 | 隔开再搜一次。';
-        return textResult(text);
+        return textResult(text, news);
       } catch (err) {
         return errorResult(err);
       }

@@ -124,7 +124,7 @@ export function takeOpinions(store: ChorusStore, home: string, run: RunDispatchR
   return [`记下了 ${by} 对 ${answered} 对条目的看法`];
 }
 
-/** 主窗口开场时调用：今天还没整理就整理，用户选了模型就再去问一次。返回要跟用户提的话，没有就是 null。永远不抛错 */
+/** 主窗口当天第一次用记忆时调用：今天还没整理就整理，用户选了模型就再去问一次。返回要跟用户提的话，没有就是 null。永远不抛错 */
 export function dailyTidy(store: ChorusStore, mem: MemoryStore, home: string, now = new Date(), start = startDetached): string | null {
   try {
     mem.tidyIfDue(now);

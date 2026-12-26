@@ -21,6 +21,11 @@ export function insideWorker(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(env.CHORUS_WORKER) || (env.PATH ?? '').split(path.delimiter).some((d) => path.basename(d) === MARK);
 }
 
+/** 真人坐在终端前。Agent 的 shell 没有 TTY，要本人亲手做的事会在这里被挡住 */
+export function atTerminal(): boolean {
+  return !insideWorker() && Boolean(process.stdin.isTTY && process.stdout.isTTY);
+}
+
 /** 进程还在不在。没权限发信号（EPERM）也算在 */
 export function isAlive(pid: number): boolean {
   try {

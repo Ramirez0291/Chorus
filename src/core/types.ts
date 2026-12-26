@@ -34,7 +34,8 @@ export type ErrorCode =
   | 'circuit_open'
   | 'body_too_long'
   | 'limit_exceeded'
-  | 'approval_forbidden';
+  | 'approval_forbidden'
+  | 'human_only';
 
 export class ChorusError extends Error {
   readonly code: ErrorCode;

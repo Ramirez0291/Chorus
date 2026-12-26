@@ -23,7 +23,7 @@ internal sealed class OverviewPage : PageBase
 
         Add(Ui.SectionHeader("需要你", o.Attention.Count > 0 ? $"{o.Attention.Count} 项" : null));
         if (o.Attention.Count == 0)
-            Add(Ui.Group(Ui.Row(Ui.WithIcon(Ui.Icon("", "IconSuccess"), Ui.V(2, Ui.Strong("没有需要你处理的事"), Ui.Caption("出现审批、追问、失败或熔断时会列在这里，托盘图标也会亮红点。"))))));
+            Add(Ui.Group(Ui.Row(Ui.WithIcon(Ui.Icon("", "IconSuccess"), Ui.V(2, Ui.Strong("没有需要你处理的事"), Ui.Caption("出现审批、追问、失败、熔断或停工时会列在这里，托盘图标也会亮红点。"))))));
         else
             Add(Ui.Group(o.Attention.Select(a => Parts.Attention(a, Tickers))));
 

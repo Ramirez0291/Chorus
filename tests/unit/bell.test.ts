@@ -186,4 +186,12 @@ describe('什么时候下班', () => {
     expect(heard.text).toContain(`d${dispatch.dispatchId}结果未知`);
     expect((await listen()).why).toBe('nothing');
   });
+
+  it('shell 里的 wait 不断 runner 的生死：它可能关在沙箱里，看不见外面的进程', async () => {
+    const t = task();
+    const { dispatch } = store.createDispatch({ taskId: t, vendor: 'codex', mode: 'read' });
+    store.markRunning(t, dispatch.dispatchId, { pid: 2 ** 22 + 12345 });
+    expect((await listen({ windowId: undefined, deadline: Date.now() + 100 })).why).toBe('timeout');
+    expect(store.getDispatch(dispatch.dispatchId).status).toBe('running');
+  });
 });
