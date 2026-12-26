@@ -6,9 +6,17 @@ import path from 'node:path';
 // 谁也建不出来，不会让 worker 多找到什么程序。
 const MARK = 'chorus-worker';
 
-/** 给 worker 用的环境：带上记号，别的不动 */
+// 按量计费的 key。Windows 的变量名不分大小写
+const API_KEY = /_API_KEY$/i;
+export const apiKeys = (env: NodeJS.ProcessEnv): string[] => Object.keys(env).filter((k) => API_KEY.test(k));
+
+/**
+ * 给 worker 用的环境：带上记号，去掉所有 *_API_KEY，别的不动。
+ * 就算登录着订阅，claude -p 见到 ANTHROPIC_API_KEY、codex exec 见到 CODEX_API_KEY 也会改用它（2026-12-26 实测 2.1.358 和 0.180.0）。
+ */
 export function workerEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env, CHORUS_WORKER: '1' };
+  for (const k of apiKeys(out)) delete out[k];
   // Windows 上这个变量常写作 Path，有时两种写法都在
   for (const k of Object.keys(out)) {
     if (k.toUpperCase() === 'PATH') out[k] = [out[k], path.join(process.execPath, MARK)].filter(Boolean).join(path.delimiter);

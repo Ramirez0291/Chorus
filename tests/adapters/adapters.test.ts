@@ -22,7 +22,10 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmp, 'adapter-'));
   capture = join(dir, 'capture');
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(dir, { recursive: true, force: true });
+});
 
 function adapter(vendor: Vendor, mode = '', extraArgs?: string[]) {
   return createAdapter(vendor, {
@@ -33,7 +36,7 @@ function adapter(vendor: Vendor, mode = '', extraArgs?: string[]) {
 function input(overrides?: Partial<AdapterRunInput>): AdapterRunInput {
   return { prompt, cwd: dir, mode: 'read', timeoutMs: 5000, ...overrides };
 }
-function captured(): { args: string[]; stdin: string; cwd: string; descendant: number } {
+function captured(): { args: string[]; stdin: string; cwd: string; descendant: number; env: string[] } {
   return JSON.parse(readFileSync(capture, 'utf8'));
 }
 function expectExited(pid: number) {
@@ -185,4 +188,39 @@ describe.each(VENDORS)('%s usage and empty replies', vendor => {
     }[vendor];
     expect(r.usage).toEqual(expected);
   });
+});
+
+describe.each(VENDORS)('%s and API keys', vendor => {
+  it('never reaches the worker with a *_API_KEY, whatever its case, and keeps the rest', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', 'fake');
+    vi.stubEnv('Some_Api_Key', 'fake');
+    vi.stubEnv('SOME_API_KEY_FILE', 'kept');
+    expect(await adapter(vendor).run(input())).toMatchObject({ outcome: 'completed' });
+    const names = captured().env;
+    expect(names.filter(name => /_API_KEY$/i.test(name))).toEqual([]);
+    expect(names).toContain('SOME_API_KEY_FILE');
+    // 只是不传给 worker，Chorus 自己和它跑的门禁命令还用得到
+    expect(process.env.ANTHROPIC_API_KEY).toBe('fake');
+  });
+
+  it('refuses to inject one', async () => {
+    const cli = createAdapter(vendor, { bin: process.execPath, binArgs: [script, vendor], env: { OPENAI_API_KEY: 'fake' } });
+    await expect(cli.run(input())).rejects.toThrow('API key');
+  });
+
+  it('says how to sign in, and that keys in the environment are not passed on', async () => {
+    const r = await adapter(vendor, 'signed-out').run(input());
+    expect(r).toMatchObject({ outcome: 'failed', exitCode: 1 });
+    expect(r.stderrTail).toContain('请先在运行 Chorus 的账户中登录');
+    expect(r.stderrTail).toContain('*_API_KEY 不会传给 worker');
+    expect(r.stderrTail).not.toContain('one-time');
+  });
+});
+
+it('puts the reason Codex gives ahead of unrelated stderr chatter', async () => {
+  const r = await adapter('codex', 'missing-key').run(input());
+  expect(r.outcome).toBe('failed');
+  expect(r.stderrTail).toMatch(/^Missing environment variable: `RELAY_API_KEY`\.\n环境变量里的 \*_API_KEY 不会传给 worker.*env_key。\n/);
+  expect(r.stderrTail).toMatch(/chatter$/);
+  expect(r.stderrTail.length).toBeLessThanOrEqual(4000);
 });

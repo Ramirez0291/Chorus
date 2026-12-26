@@ -127,7 +127,7 @@ export const LOCKED_RULES: LockedRule[] = [
   { title: '审批只能人在终端里批', detail: 'human_permission 必须由你在自己打开的终端里输入审批 id 确认；Agent 经 MCP 或在它自己的 shell 里代批都会被拒，桌面应用也没有批准按钮。' },
   { title: '过期永远不等于批准', detail: '审批到期只会变成 expired，任何超时都不会被当成同意。' },
   { title: '不带越权参数', detail: '适配器拒绝 --dangerously-bypass-approvals-and-sandbox、--yolo 这类跳过权限的参数。' },
-  { title: '不传 API key', detail: '启动 worker 时不传 *_API_KEY 环境变量，不会悄悄从订阅切到按量计费。' },
+  { title: '不传 API key', detail: '启动 worker 时不传 *_API_KEY 环境变量，你自己设过的也会先去掉，不会悄悄从订阅切到按量计费。' },
   { title: '写任务一律独立 worktree', detail: '每次写派遣在 chorus/<任务>/d<n> 分支上改，合并权留给人。' },
   { title: '旧派遣的回报不算数', detail: '被替换或放弃的派遣，迟到的回报一律判 stale_dispatch 并记入审计。' },
   { title: '记忆写入强制密钥拦截', detail: '所有记忆和人格保存前都会经过 12 条确定性密钥规则扫描，命中 API Key、私钥、密码一律拒写。' },

@@ -1,5 +1,5 @@
 import type { AdapterRunInput } from '../core/types.js';
-import { finish, parseObject, runCli, type CliAdapterOptions } from './process.js';
+import { finish, parseObject, runCli, signIn, type CliAdapterOptions } from './process.js';
 import { agyUsage } from './usage.js';
 
 // agy 的 prompt 只能走命令行参数；Windows 整条命令行上限 32767 字符，留出其他参数的余量
@@ -29,7 +29,7 @@ export async function runAgy(input: AdapterRunInput, opts: CliAdapterOptions) {
   // The login URL can contain temporary OAuth parameters. Don't copy it or
   // the language server shutdown log into the task, notifications or recap.
   if (proc.exitCode !== 0 && /Authentication required\. Please visit the URL to log in/i.test(proc.stderr)) {
-    proc.stderr = '请先在运行 Chorus 的账户中登录 Antigravity CLI（agy），然后重试。';
+    proc.stderr = signIn('agy');
   }
   const event = parseObject(proc.stdout);
   if (event) input.onEvent?.({ type: 'result', raw: event });

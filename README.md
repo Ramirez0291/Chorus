@@ -164,7 +164,7 @@ worker 拿不准的事，可以在回报里写给同事。收件人填步骤编�
 写这套东西的时候就给自己划了两条绝不松口的红线：
 
 1. **审批永远归人**：涉及 `human_permission` 的审批，Agent 经 MCP 代批一律直接拒掉，必须在你自己打开的终端里亲手敲一遍审批 ID 才算数，Agent 的 shell 就算开着伪终端也不认；**审批超时永远不会自动变成批准**。桌面端就算开着 Windows 勿扰，也会在右下角弹一张不抢焦点的小卡片提醒你，点一下拉起终端去确认。
-2. **绝不偷切计费，绝不背着你放飞权限**：拉起 Worker 时绝不注入任何 `*_API_KEY` 环境变量（不背着你从订阅额度切到按量计费的 API Key），也绝不往命令行里塞 `--yolo`、`--dangerously-skip-permissions`、`danger-full-access` 这类参数。
+2. **绝不偷切计费，绝不背着你放飞权限**：拉起 Worker 时不传任何 `*_API_KEY` 环境变量，你自己设过的也先去掉。不然 `claude -p` 和 `codex exec` 就算登录着订阅，见到 key 也会改用它，悄悄按量计费。真想按量计费，在那家 CLI 里用 key 登录一次就行（`codex login --with-api-key`、`claude auth login --console`）。也绝不往命令行里塞 `--yolo`、`--dangerously-skip-permissions`、`danger-full-access` 这类参数。
 
 ---
 

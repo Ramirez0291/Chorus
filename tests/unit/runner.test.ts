@@ -149,6 +149,18 @@ describe('runner', () => {
     expect(store.auditLog({ taskId: task.taskId, event: 'resume_failed' })).toHaveLength(1);
   });
 
+  it('失败原因很长时头尾都留着；通知只取开头，也看得到原因', async () => {
+    const task = store.createTask({ title: 't', goal: 'g', repoPath: repo });
+    const stderrTail = `开头写着原因\n${'啰嗦 '.repeat(1000)}\n最后一行`;
+    const adapter = fakeAdapter(() => ({ outcome: 'failed', finalText: '', exitCode: 1, stderrTail }));
+    const { dispatch } = await runDispatch(store, { taskId: task.taskId, vendor: 'codex', mode: 'read' }, { adapterFor: () => adapter, home });
+    expect(dispatch.status).toBe('failed');
+    expect(dispatch.error).toContain('开头写着原因');
+    expect(dispatch.error).toMatch(/最后一行$/);
+    expect(dispatch.error!.length).toBeLessThan(900);
+    expect(store.pullNotifications().map((n) => n.message).join()).toContain('开头写着原因');
+  });
+
   it('写派遣：独立 worktree，门禁通过才在自己的分支上提交；下一次接着上一次的分支', async () => {
     const task = store.createTask({ title: 't', goal: 'g', repoPath: repo, gates: ['node -e "process.exit(0)"'] });
     const adapter = fakeAdapter((input, call) => {

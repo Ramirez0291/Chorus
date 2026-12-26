@@ -1,12 +1,18 @@
 import type { AdapterRunInput } from '../core/types.js';
 import type { TokenUsage } from '../core/types.js';
-import { finish, parseObject, runCli, type CliAdapterOptions } from './process.js';
+import { finish, parseObject, runCli, withAdvice, type CliAdapterOptions } from './process.js';
 import { addUsage, codexTurnUsage } from './usage.js';
 
 // TOML 字符串：Windows 路径里的反斜杠用单引号字面量最省事；路径里有单引号时才退回转义的双引号
 export function tomlString(value: string): string {
   if (!value.includes("'")) return `'${value}'`;
   return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+// error 事件把原因写在 message，turn.failed 写在 error.message
+function reasonOf(event: Record<string, unknown>): string {
+  const said = event.message ?? (event.error as { message?: unknown } | null | undefined)?.message;
+  return typeof said === 'string' ? said.trim() : '';
 }
 
 export async function runCodex(input: AdapterRunInput, opts: CliAdapterOptions) {
@@ -27,6 +33,7 @@ export async function runCodex(input: AdapterRunInput, opts: CliAdapterOptions) 
   let completed = false;
   let failed = false;
   let diagnostic = '';
+  let reason = '';
   let usage: TokenUsage | null = null;
   const proc = await runCli('codex', opts, args, input, line => {
     if (!line.trim()) return;
@@ -50,7 +57,11 @@ export async function runCodex(input: AdapterRunInput, opts: CliAdapterOptions) 
     if (event.type === 'turn.failed' || event.type === 'error') {
       failed = true;
       diagnostic = line;
+      reason = reasonOf(event) || reason;
     }
   });
+  // 失败的原因在事件里，标准错误里常常只有一段不相干的提醒（2026-12-26 实测 0.180.0）。通知只取开头，所以原因放前面
+  if (reason) proc.stderr = `${withAdvice('codex', reason.slice(0, 800))}\n${proc.stderr.slice(-3000)}`.trimEnd();
+  else if (proc.exitCode) proc.stderr = withAdvice('codex', proc.stderr);
   return finish(input, proc, completed && !failed, id, reply, diagnostic || 'Incomplete Codex turn', usage);
 }

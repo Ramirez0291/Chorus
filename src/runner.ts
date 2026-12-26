@@ -395,7 +395,9 @@ async function runClaimed(store: ChorusStore, dispatch: Dispatch, opts: ExecuteO
   }
   if (run.outcome !== 'completed') {
     const why = run.outcome === 'start_failed' ? '拉不起 worker' : run.outcome === 'timeout' ? '超时被终止' : run.outcome === 'interrupted' ? '被中断' : '运行失败';
-    return fail(`${run.outcome}: ${why}（exit=${run.exitCode}）${run.stderrTail ? '\n' + run.stderrTail.slice(-800) : ''}`);
+    // 太长就留头尾：CLI 自己说的原因在最前面，堆栈的要害在最后
+    const said = run.stderrTail.length <= 800 ? run.stderrTail : `${run.stderrTail.slice(0, 300)}\n…\n${run.stderrTail.slice(-500)}`;
+    return fail(`${run.outcome}: ${why}（exit=${run.exitCode}）${said ? '\n' + said : ''}`);
   }
 
   // ---- 4. 解析回报，结论写上布告板（受围栏保护）----

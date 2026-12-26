@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
-import { workerEnv } from '../core/proc.js';
+import { apiKeys, workerEnv } from '../core/proc.js';
 import type { AdapterOptions, AdapterRunInput, AdapterRunResult, TokenUsage, Vendor } from '../core/types.js';
 
 export interface CliAdapterOptions extends AdapterOptions {
@@ -267,7 +267,7 @@ export function runCli(vendor: Vendor, opts: CliAdapterOptions, args: string[], 
   if (overrides.some(arg => /--(?:dangerously-|allow-dangerously-|yolo(?:=|$))|danger-full-access|bypassPermissions/i.test(arg))) {
     throw new Error('Permission bypass options are not supported');
   }
-  if (Object.keys(opts.env ?? {}).some(key => /_API_KEY$/i.test(key))) {
+  if (apiKeys(opts.env ?? {}).length) {
     throw new Error('API key overrides are not supported');
   }
   return runProcess({
@@ -284,6 +284,22 @@ export function parseObject(text: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+const NO_KEYS = '环境变量里的 *_API_KEY 不会传给 worker，免得从订阅切到按量计费。';
+const CLI: Record<Vendor, string> = { codex: 'Codex（codex login）', claude: 'Claude Code（claude auth login）', agy: 'Antigravity CLI（agy）' };
+
+/** 没登录时该怎么办。平时靠环境变量里的 key，在自己终端里是好好的，得告诉他差在哪 */
+export const signIn = (vendor: Vendor): string => `请先在运行 Chorus 的账户中登录 ${CLI[vendor]}，然后重试。${NO_KEYS}`;
+
+/** CLI 说自己没登录或缺 key，就在原话后面补上该怎么办 */
+export function withAdvice(vendor: Vendor, reason: string): string {
+  if (/not logged in|missing bearer/i.test(reason)) return `${reason.trimEnd()}\n${signIn(vendor)}`;
+  // Codex 接第三方接口时用 env_key 指定变量名，和订阅无关，给条出路
+  if (/missing environment variable\W+\w*_API_KEY\b/i.test(reason)) {
+    return `${reason.trimEnd()}\n${NO_KEYS}接第三方接口要用的，换个不以 _API_KEY 结尾的变量名，再改 Codex 配置里的 env_key。`;
+  }
+  return reason;
 }
 
 export function finish(input: AdapterRunInput, proc: ProcessResult, valid: boolean,

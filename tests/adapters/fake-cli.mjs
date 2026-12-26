@@ -13,7 +13,7 @@ if (mode === 'sleep') {
   descendant = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', shell: false });
 }
 if (process.env.CHORUS_FAKE_CAPTURE) {
-  writeFileSync(process.env.CHORUS_FAKE_CAPTURE, JSON.stringify({ args, stdin, cwd: process.cwd(), descendant: descendant?.pid }));
+  writeFileSync(process.env.CHORUS_FAKE_CAPTURE, JSON.stringify({ args, stdin, cwd: process.cwd(), descendant: descendant?.pid, env: Object.keys(process.env) }));
 }
 if (descendant) {
   await new Promise(resolve => descendant.once('close', resolve));
@@ -53,6 +53,21 @@ if (mode === 'nonzero') {
   if (vendor === 'agy') stdout = JSON.stringify({ ...JSON.parse(stdout), response: '' });
   if (vendor === 'claude') stdout = JSON.stringify({ ...JSON.parse(stdout), result: '' });
   stderr = 'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for';
+}
+// 没登录时三家的原话。codex、claude 是 2026-12-26 实测 0.180.0 和 2.1.358 录的
+if (mode === 'signed-out') {
+  stdout = vendor === 'claude'
+    ? JSON.stringify({ ...JSON.parse(stdout), is_error: true, result: 'Not logged in · Please run /login', terminal_reason: 'api_error' }) : '';
+  stderr = { claude: '', codex: 'Error: Not logged in. Run `codex login` or set CODEX_API_KEY.\n',
+    agy: 'Authentication required. Please visit the URL to log in: https://login.example.invalid/?state=one-time\n' }[vendor];
+  code = 1;
+}
+// Codex 的原因在事件里，标准错误里只有一段不相干的提醒（同一天实测）
+if (mode === 'missing-key') {
+  stdout = '{"type":"thread.started","thread_id":"t"}\n{"type":"error","message":"Missing environment variable: `RELAY_API_KEY`."}\n'
+    + '{"type":"turn.failed","error":{"message":"Missing environment variable: `RELAY_API_KEY`."}}\n';
+  stderr = 'WARNING: This thread is configured to ask a human for approval.' + ' chatter'.repeat(1000);
+  code = 1;
 }
 process.stdout.write(stdout);
 process.stderr.write(stderr);
