@@ -1131,7 +1131,18 @@ function drawHeaders() {
 }
 
 // ───────────────────────── 主循环（只在需要时跑） ─────────────────────────
-function kick() { if (!raf && !document.hidden) raf = requestAnimationFrame(frame); }
+// 切到「改动」视图时画布整个被盖住，不画，也不接键盘
+const covered = () => document.documentElement.dataset.view === 'changes';
+function setView(view) {
+  const next = view === 'changes' ? 'changes' : 'graph';
+  if (document.documentElement.dataset.view === next) return;
+  document.documentElement.dataset.view = next;
+  $('bar').inert = $('stage').inert = covered();
+  for (const pop of document.querySelectorAll('.pop:popover-open')) pop.hidePopover();
+  hideTip();
+  invalidate();
+}
+function kick() { if (!raf && !document.hidden && !covered()) raf = requestAnimationFrame(frame); }
 function invalidate() { dirty = true; kick(); }
 function frame(now) {
   raf = 0;
@@ -1412,7 +1423,7 @@ function hover(x, y) {
 }
 
 addEventListener('keydown', (ev) => {
-  if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.defaultPrevented) return;
+  if (covered() || ev.ctrlKey || ev.metaKey || ev.altKey || ev.defaultPrevented) return;
   const t = ev.target, control = t instanceof Element && t.closest('button, input, summary');
   if (ev.key === ' ') { if (control) return; ev.preventDefault(); togglePlay(); return; }
   if (t instanceof HTMLInputElement && t.type === 'range' && ev.key.startsWith('Arrow')) return;
@@ -1735,6 +1746,7 @@ $('lens').addEventListener('click', (ev) => { const b = ev.target.closest('butto
 $('timemode').addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (b) setTimeMode(b.dataset.v); });
 $('btn-fit').addEventListener('click', () => fitView());
 $('btn-replay').addEventListener('click', () => { setReplay(!R.on); if (R.on) $('rp-play').focus(); });
+$('btn-changes').addEventListener('click', () => postHost({ type: 'changes', action: 'open' }));
 $('btn-refresh').addEventListener('click', () => { if (hasHost) postHost({ type: 'refresh' }); else toast('离线快照无法刷新'); });
 if (!hasHost) $('btn-refresh').hidden = true;
 // 鼠标点完工具栏把焦点还给画布，空格键才会控制回放而不是重复点按钮
@@ -1769,19 +1781,9 @@ function renderStats() {
   box.replaceChildren();
   for (const [k, v] of [['会话', s.sessions], ['子代理', s.subagents], ['波次', s.burstWaves], ['跨厂', s.crossVendorDispatches], ['文件', s.filesOutput], ['Commit', s.commitsTotal]]) if (Number.isFinite(v)) box.append(k, el('b', null, fmtNum(v)));
   box.title = `${fmtNum(s.totalTokens)} tok · 待审批 ${num(s.approvalsPending)} · 未合入分支 ${num(s.unmergedBranches)} · 诈尸拦截 ${num(s.staleFenced)}`;
-  const changes = M.g.workingChanges;
-  const button = $('btn-changes'), panel = $('pop-changes');
-  button.hidden = !changes?.total;
-  button.textContent = '未提交 ' + fmtNum(changes?.total || 0);
-  panel.replaceChildren(el('h2', null, '当前 Git 状态 · 仅凭文件变化无法判断修改者'));
-  let shown = 0;
-  for (const group of arr(changes?.groups)) {
-    const list = el('ul');
-    for (const file of arr(group.files)) { list.append(el('li', null, clean(file))); shown++; }
-    panel.append(el('h2', null, clean(group.checkout)), list);
-  }
-  if (shown < changes?.total) panel.append(el('h2', null, '另有 ' + (changes.total - shown) + ' 个文件未列出'));
-  if (!changes?.total && panel.matches(':popover-open')) panel.hidePopover();
+  const uncommitted = num(M.g.workingChanges?.total);
+  $('btn-changes').hidden = !uncommitted;
+  $('btn-changes').textContent = '未提交 ' + fmtNum(uncommitted);
   const warns = arr(M.g.warnings).map(clean).filter(Boolean);
   if (M.g.schemaVersion !== 1) warns.unshift(`图谱版本 ${clean(M.g.schemaVersion)} 与本界面（1）不一致，可能显示不全`);
   $('btn-warn').hidden = !warns.length;
@@ -1960,6 +1962,7 @@ function onMessage(data) {
   switch (data.type) {
     case 'graph': setGraph(data.data); break;
     case 'theme': setTheme(data.mode); break;
+    case 'view': setView(data.view); break;
     case 'focus': if (typeof data.nodeId === 'string') { select(data.nodeId, false); focusNode(data.nodeId); } break;
     case 'select': select(typeof data.nodeId === 'string' ? data.nodeId : null, false); break;
   }

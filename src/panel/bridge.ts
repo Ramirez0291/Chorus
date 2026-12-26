@@ -6,7 +6,7 @@ import { ChorusError, VENDORS } from '../core/types.js';
 import { SecretDetectedError } from '../memory/secret-guard.js';
 import { CommandBuilder, cliScriptPath, detectCliPrefix } from './commands.js';
 import { settingsView } from './env.js';
-import { FlowService, type FlowExportFormat } from '../flow/index.js';
+import { FlowService, changesText, type FlowExportFormat } from '../flow/index.js';
 import { MemoryBridgeController } from './memory-bridge.js';
 import { NativeUsage } from './native-usage.js';
 import { ProviderQuotas } from './provider-quotas.js';
@@ -272,6 +272,16 @@ export async function runBridge(opts: BridgeOptions): Promise<void> {
           days: optInt(p, 'days') ?? 7,
           includePrivateMemory: p.includePrivateMemory === true,
         });
+      },
+    ],
+    [
+      'projectChanges',
+      async (p) => {
+        const repoPath = optStr(p, 'repoPath', 512);
+        const projectId = optStr(p, 'projectId', 512);
+        if (!repoPath && !projectId) throw new BadRequest('缺少 repoPath', 'repoPath');
+        const changes = await flowService.getProjectChanges({ repoPath, projectId, days: optInt(p, 'days') });
+        return p.text === true ? changesText(changes) : changes;
       },
     ],
     [

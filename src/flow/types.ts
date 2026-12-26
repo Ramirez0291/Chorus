@@ -358,3 +358,102 @@ export interface FlowExportResult {
   suggestedName: string;
   redactedSecrets: number;
 }
+
+// ---- 「改动」视图：还没合进主干的改动，按文件汇总。chorus changes 和桌面端用同一份 ----
+
+/** 两处改了同一个文件，合到一起会怎样；unknown 是没能预检出来 */
+export type FlowOverlapResult = 'conflict' | 'clean' | 'same' | 'unknown';
+
+/** 一处改动：一个工作目录（已提交的加没提交的），或一个领先主干的分支 */
+export interface FlowChangeLine {
+  id: string;
+  kind: 'checkout' | 'branch' | 'remote';
+  /** 分支名（远端分支带远端名）；没停在任何分支上时是短 SHA（不可信） */
+  name: string;
+  /** 工作目录路径；只是分支时为 null */
+  directory: string | null;
+  /** 仓库的主目录，不是另开的工作树 */
+  isMain: boolean;
+  /** 仓库里还没有提交时为 null */
+  headSha: string | null;
+  /** 主干上没有的提交数，不算合并提交和内容已在主干的 */
+  commits: number;
+  /** 没提交的文件数 */
+  uncommitted: number;
+  /** 最近一次提交或改文件的时间 */
+  lastAt: number | null;
+  files: number;
+  insertions: number;
+  deletions: number;
+  writers: string[];
+}
+
+export interface FlowChangeWriter {
+  key: string;
+  /** session：本机会话里有改这个文件的成功记录；commit：只有提交上的署名 */
+  source: 'session' | 'commit';
+  vendor: Vendor | null;
+  /** 会话的第一句话，或提交作者（不可信） */
+  label: string;
+  sessionId: string | null;
+  lastAt: number;
+  active: boolean;
+}
+
+export interface FlowChangeCell {
+  lineId: string;
+  change: 'added' | 'modified' | 'deleted';
+  /** 二进制文件，或者太大没去读的，为 null */
+  insertions: number | null;
+  deletions: number | null;
+  uncommitted: boolean;
+  /** 没提交的看文件修改时间，提交过的看提交时间 */
+  at: number | null;
+  /** 空数组表示没有会话认领，也没有提交署名 */
+  writers: string[];
+}
+
+export interface FlowChangeFile {
+  path: string;
+  cells: FlowChangeCell[];
+  /**
+   * 最要紧的一条：unresolved 冲突已经在文件里；conflict 合并会冲突；windows 几个窗口在同一个目录里都改过。
+   * null 表示只有一处在改。
+   */
+  verdict: 'unresolved' | 'windows' | FlowOverlapResult | null;
+  /** 哪两处撞在一起，'base' 指主干 */
+  overlaps: { lines: [string, string]; result: FlowOverlapResult }[];
+}
+
+export interface FlowSkippedBranch {
+  name: string;
+  /** landed 内容已在主干；contained 已包含在别的分支里；stale 很久没动；unrelated 和主干没有共同历史；limit 太多了没列 */
+  reason: 'landed' | 'contained' | 'stale' | 'unrelated' | 'limit';
+  /** 没去数的为 null */
+  commits: number | null;
+  /** 最后一次提交的时间 */
+  at: number | null;
+  containedIn?: string;
+}
+
+export interface ProjectChanges {
+  schemaVersion: number;
+  generatedAt: string;
+  project: Pick<FlowProjectSummary, 'projectId' | 'name' | 'repoRoot' | 'isGitRepo'>;
+  baseBranch: string | null;
+  /** 多少天没动的分支不列，会话记录也只往回找这么久 */
+  days: number;
+  /** 配置过的远端名。Chorus 自己不联网，远端分支停在上次拉取时的样子 */
+  remotes: string[];
+  /** 上次成功拉取的时间，null 是没有记录（刚克隆下来，或者最近一次没拉取成） */
+  fetchedAt: number | null;
+  lines: FlowChangeLine[];
+  writers: FlowChangeWriter[];
+  files: FlowChangeFile[];
+  /** 文件太多时 files 只列一部分，要紧的在前 */
+  totalFiles: number;
+  skipped: FlowSkippedBranch[];
+  /** 为什么没列 skipped 里那些，写给人看的，一类一句（不可信，里面有分支名） */
+  notes: string[];
+  warnings: string[];
+}

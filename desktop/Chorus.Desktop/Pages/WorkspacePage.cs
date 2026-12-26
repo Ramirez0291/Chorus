@@ -17,13 +17,16 @@ namespace Chorus.Desktop.Pages;
 internal sealed class WorkspacePage : PageBase
 {
     private enum SelectionKind { Home, Task, NativeWorkspace, NativeSession }
-    private enum ProjectViewMode { Overview, Flow }
+    private enum ProjectViewMode { Overview, Flow, Changes }
 
     private SelectionKind _selKind = SelectionKind.Home;
     private ProjectViewMode _viewMode = ProjectViewMode.Overview;
     private string? _selId;
     private string? _explicitFlowPath;
     private int _flowDays = 1;
+    private int _changeDays = 14;
+    /// <summary>头一次要读完最近的会话记录，日志多的机器上会超过半分钟</summary>
+    private const int FlowTimeoutMs = 120_000;
     private string _taskFilter = "open";
     private string _search = "";
     private bool _inspectorVisible = true;
@@ -45,6 +48,14 @@ internal sealed class WorkspacePage : PageBase
     private long _lastFlowRefresh;
     private string? _flowError;
     private bool _flowLoading;
+    private JsonElement? _lastChanges;
+    private string? _changesKey;
+    private int _changesTicket;
+    private bool _changesLoading;
+    private bool _changesFailed;
+    private string? _changesProblem;
+    /// <summary>正在拉取远端的仓库</summary>
+    private readonly HashSet<string> _fetching = new();
     private string? _selectedFlowNodeId;
     private FlowNodeDetail? _selectedFlowDetail;
     private readonly Dictionary<string, (string Label, string Kind)> _flowNodeIndex = new();
@@ -179,7 +190,7 @@ internal sealed class WorkspacePage : PageBase
         {
             ApplyResponsiveLayout(ActualWidth);
             _nativeTimer.Start();
-            if (_viewMode == ProjectViewMode.Flow) _flowControl?.Resume();
+            if (_viewMode != ProjectViewMode.Overview) _flowControl?.Resume();
         };
         Unloaded += (_, _) =>
         {
@@ -195,11 +206,9 @@ internal sealed class WorkspacePage : PageBase
             _ = _flowControl?.SuspendAsync();
             return;
         }
-        if (_viewMode == ProjectViewMode.Flow)
-        {
-            _flowControl?.Resume();
-            _ = RefreshFlowAsync(force: false);
-        }
+        if (_viewMode == ProjectViewMode.Overview) return;
+        _flowControl?.Resume();
+        RefreshCanvas(force: false);
     }
 
     public void DisposeFlowHost() => _flowControl?.DisposeHost();
@@ -207,9 +216,9 @@ internal sealed class WorkspacePage : PageBase
     public Task<bool> CaptureFlowPngAsync(string filePath) =>
         _flowControl?.CapturePreviewPngAsync(filePath) ?? Task.FromResult(false);
 
-    public bool HasRenderedFlowGraph => _flowControl?.HasRenderedGraph == true;
+    public bool HasRenderedCanvas => _flowControl?.HasRendered == true;
 
-    public void OpenProjectFlow(string? repoPathOrProjectId, bool openFlow = true, int? days = null)
+    public void OpenProjectFlow(string? repoPathOrProjectId, bool openFlow = true, int? days = null, bool changes = false)
     {
         if (days.HasValue) _flowDays = days.Value;
         _flowProjectName = null;
@@ -220,7 +229,7 @@ internal sealed class WorkspacePage : PageBase
             _selKind = SelectionKind.NativeWorkspace;
             _selId = repoPathOrProjectId;
         }
-        _viewMode = openFlow ? ProjectViewMode.Flow : ProjectViewMode.Overview;
+        _viewMode = changes ? ProjectViewMode.Changes : openFlow ? ProjectViewMode.Flow : ProjectViewMode.Overview;
         _selectedFlowNodeId = null;
         _selectedFlowDetail = null;
         _ = Refresh(force: true);
@@ -240,8 +249,10 @@ internal sealed class WorkspacePage : PageBase
 
     private void UpdateInspectorVisibility()
     {
-        _inspectorCol.Width = new GridLength(_inspectorVisible ? 276 : 0);
-        _inspectorBorder.Visibility = _inspectorVisible ? Visibility.Visible : Visibility.Collapsed;
+        // 「改动」是一张宽表，右侧栏在这里没有内容，整块让给它
+        var shown = _inspectorVisible && !(CanShowFlow() && _viewMode == ProjectViewMode.Changes);
+        _inspectorCol.Width = new GridLength(shown ? 276 : 0);
+        _inspectorBorder.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
         if (_inspectorToggleLabel is not null)
             _inspectorToggleLabel.Text = _inspectorVisible ? "收起侧栏" : "展开侧栏";
     }
@@ -304,7 +315,7 @@ internal sealed class WorkspacePage : PageBase
         var effectiveMode = CanShowFlow() ? _viewMode : ProjectViewMode.Overview;
         if (Unchanged(new { _selKind, _selId, effectiveMode, _flowDays, _taskFilter, overview, _tasks, _native, _routes, _selectedTaskDetail, _selectedTaskMemories }))
         {
-            if (effectiveMode == ProjectViewMode.Flow) _ = RefreshFlowAsync(force: false);
+            RefreshCanvas(force: false);
             return;
         }
 
@@ -325,7 +336,8 @@ internal sealed class WorkspacePage : PageBase
         RenderSidebar();
         RenderCenter();
         RenderInspector();
-        if (effectiveMode == ProjectViewMode.Flow) _ = RefreshFlowAsync(force: true);
+        _ = RefreshFlowAsync(force: true);
+        _ = RefreshChangesAsync(force: false);
         var editor = restoreComposer ? _composerInput : restoreContract ? _contractInput : null;
         if (editor?.Focus(FocusState.Programmatic) == true)
         {
@@ -475,6 +487,7 @@ internal sealed class WorkspacePage : PageBase
         if (kind == SelectionKind.Home) _viewMode = ProjectViewMode.Overview;
         if (changedProject)
         {
+            _flowProjectName = null;
             _selectedFlowNodeId = null;
             _selectedFlowDetail = null;
         }
@@ -494,19 +507,27 @@ internal sealed class WorkspacePage : PageBase
         }
         RenderCenter();
         RenderInspector();
-        if (mode == ProjectViewMode.Flow) _ = RefreshFlowAsync(force: true);
+        RefreshCanvas(force: true);
+    }
+
+    /// <summary>刷新当前显示的那个画布视图；在概览里什么都不做</summary>
+    private void RefreshCanvas(bool force)
+    {
+        _ = RefreshFlowAsync(force);
+        _ = RefreshChangesAsync(force);
     }
 
     // ==================== 中间主工作区 ====================
 
     private void RenderCenter()
     {
-        var inFlow = CanShowFlow() && _viewMode == ProjectViewMode.Flow;
-        _centerScroll.Visibility = inFlow ? Visibility.Collapsed : Visibility.Visible;
-        _centerScroll.IsTabStop = !inFlow;
-        _flowHost.Visibility = inFlow ? Visibility.Visible : Visibility.Collapsed;
+        var onCanvas = CanShowFlow() && _viewMode != ProjectViewMode.Overview;
+        _centerScroll.Visibility = onCanvas ? Visibility.Collapsed : Visibility.Visible;
+        _centerScroll.IsTabStop = !onCanvas;
+        _flowHost.Visibility = onCanvas ? Visibility.Visible : Visibility.Collapsed;
+        UpdateInspectorVisibility();
 
-        if (inFlow)
+        if (onCanvas)
         {
             _composerHost.Child = null;
             _composerHost.Visibility = Visibility.Collapsed;
@@ -542,46 +563,50 @@ internal sealed class WorkspacePage : PageBase
 
     private FrameworkElement BuildProjectModeToggle()
     {
-        var ovBtn = new Button
+        Button Tab(ProjectViewMode mode, string icon, string text, string? tip = null)
         {
-            Content = Ui.H(5, Ui.Icon("\uE8FD", null, 12), new TextBlock { Text = "概览" }),
-            Style = Ui.S(_viewMode == ProjectViewMode.Overview ? "TabButtonSelectedStyle" : "TabButtonStyle"),
-            FontSize = 12,
-            Padding = new Thickness(10, 3, 10, 4),
-        };
-        ovBtn.Click += (_, _) => SetProjectViewMode(ProjectViewMode.Overview);
+            var tab = new Button
+            {
+                Content = Ui.H(5, Ui.Icon(icon, null, 12), new TextBlock { Text = text }),
+                Style = Ui.S(_viewMode == mode ? "TabButtonSelectedStyle" : "TabButtonStyle"),
+                FontSize = 12,
+                Padding = new Thickness(10, 3, 10, 4),
+            };
+            tab.Click += (_, _) => SetProjectViewMode(mode);
+            if (tip is not null) ToolTipService.SetToolTip(tab, tip);
+            return tab;
+        }
 
-        var flowBtn = new Button
+        return new Border
         {
-            Content = Ui.H(5, Ui.Icon("\uE9D9", null, 12), new TextBlock { Text = "协作图" }),
-            Style = Ui.S(_viewMode == ProjectViewMode.Flow ? "TabButtonSelectedStyle" : "TabButtonStyle"),
-            FontSize = 12,
-            Padding = new Thickness(10, 3, 10, 4),
+            Style = Ui.S("SegmentSurface"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = Ui.H(2,
+                Tab(ProjectViewMode.Overview, "\uE8FD", "概览"),
+                Tab(ProjectViewMode.Flow, "\uE9D9", "协作图", "查看 Agent 之间的协作、文件改动和分支合并记录"),
+                Tab(ProjectViewMode.Changes, "\uE70F", "改动", "哪些文件还没合并、谁改的、合起来会不会冲突")),
         };
-        flowBtn.Click += (_, _) => SetProjectViewMode(ProjectViewMode.Flow);
-        ToolTipService.SetToolTip(flowBtn, "查看 Agent 之间的协作、文件改动和分支合并记录");
-
-        return new Border { Style = Ui.S("SegmentSurface"), VerticalAlignment = VerticalAlignment.Center, Child = Ui.H(2, ovBtn, flowBtn) };
     }
 
     private void RenderFlowStageHeader()
     {
         var (title, subtitle) = CurrentFlowHeaderText();
+        var changes = _viewMode == ProjectViewMode.Changes;
         var daysPicker = new ComboBox { FontSize = 12, MinWidth = 88 };
-        foreach (var (lbl, d) in new[] { ("24 小时", 1), ("7 天", 7), ("30 天", 30) })
+        foreach (var (lbl, d) in changes ? [("7 天", 7), ("14 天", 14), ("30 天", 30), ("90 天", 90)] : new[] { ("24 小时", 1), ("7 天", 7), ("30 天", 30) })
         {
             var item = new ComboBoxItem { Content = lbl, Tag = d };
             daysPicker.Items.Add(item);
-            if (d == _flowDays) daysPicker.SelectedItem = item;
+            if (d == (changes ? _changeDays : _flowDays)) daysPicker.SelectedItem = item;
         }
         daysPicker.SelectionChanged += (_, _) =>
         {
-            if (daysPicker.SelectedItem is ComboBoxItem ci && ci.Tag is int d && d != _flowDays)
-            {
-                _flowDays = d;
-                _ = RefreshFlowAsync(force: true);
-            }
+            if (daysPicker.SelectedItem is not ComboBoxItem { Tag: int d } || d == (changes ? _changeDays : _flowDays)) return;
+            if (changes) _changeDays = d;
+            else _flowDays = d;
+            RefreshCanvas(force: true);
         };
+        if (changes) ToolTipService.SetToolTip(daysPicker, "超过这么久没动的分支不列出来");
 
         var refreshBtn = new Button
         {
@@ -590,14 +615,15 @@ internal sealed class WorkspacePage : PageBase
             Padding = new Thickness(7, 5, 7, 5),
         };
         ToolTipService.SetToolTip(refreshBtn, "重新扫描项目日志与 Git 树");
-        refreshBtn.Click += (_, _) => _ = RefreshFlowAsync(force: true);
+        refreshBtn.Click += (_, _) => RefreshCanvas(force: true);
 
         var left = Ui.Line(12, 1,
             BuildProjectModeToggle(),
             Ui.V(2,
                 Ui.Strong(title, wrap: false),
                 Ui.Caption(subtitle, wrap: false)));
-        var right = Ui.H(6, daysPicker, refreshBtn, InspectorToggleButton());
+        var right = Ui.H(6, daysPicker, refreshBtn);
+        if (!changes) right.Children.Add(InspectorToggleButton());
 
         _centerHeaderHost.Child = Ui.Split(left, right, 10);
         _centerHeaderHost.BorderThickness = new Thickness(0, 0, 0, 1);
@@ -606,6 +632,9 @@ internal sealed class WorkspacePage : PageBase
 
     private (string Title, string Subtitle) CurrentFlowHeaderText()
     {
+        // 「改动」看的是整个项目，左边选中的是会话还是任务都一样
+        if (_viewMode == ProjectViewMode.Changes && SelectedRepoPath() is { Length: > 0 } path)
+            return (_flowProjectName ?? System.IO.Path.GetFileName(path.TrimEnd('\\', '/')), path);
         if (_selKind == SelectionKind.Task && _selectedTaskDetail is { } t)
             return (t.Title, Ui.Meta(t.TaskId, t.RepoPath ?? "无仓库路径"));
         if (_selKind == SelectionKind.NativeSession)
@@ -630,33 +659,141 @@ internal sealed class WorkspacePage : PageBase
             _flowControl.NodeOpenRequested += HandleFlowNodeOpen;
             _flowControl.RefreshRequested += () => _ = RefreshFlowAsync(force: true);
             _flowControl.ExportRequested += fmt => _ = ExportFlowAsync(fmt);
+            _flowControl.ChangesRequested += action =>
+            {
+                if (action == "open") SetProjectViewMode(ProjectViewMode.Changes);
+                else _ = FetchRemotesAsync();
+            };
             _flowHost.Children.Clear();
             _flowHost.Children.Add(_flowControl);
         }
         _ = _flowControl.EnsureInitializedAsync();
-        if (_lastFlowGraph is { } cached) _flowControl.PushGraphElement(cached);
+        _flowControl.ShowChanges(_viewMode == ProjectViewMode.Changes);
+        if (_viewMode == ProjectViewMode.Flow && _lastFlowGraph is { } cached) _flowControl.PushGraphElement(cached);
     }
 
-    private object BuildFlowParams()
+    /// <summary>选中的项目、任务或会话对应的目录</summary>
+    private string? SelectedRepoPath()
     {
-        if (_selKind == SelectionKind.Task && _selectedTaskDetail is { } t)
-            return new { taskId = t.TaskId, repoPath = t.RepoPath, days = _flowDays };
-        if (_selKind == SelectionKind.NativeSession)
-        {
-            var s = (_native?.Sessions ?? []).FirstOrDefault(x => x.Id == _selId);
-            return new { sessionId = s?.Id ?? _selId, repoPath = s?.Cwd, days = _flowDays };
-        }
+        if (_selKind == SelectionKind.Task) return _selectedTaskDetail?.RepoPath;
+        var sessions = _native?.Sessions ?? [];
+        if (_selKind == SelectionKind.NativeSession) return sessions.FirstOrDefault(s => s.Id == _selId)?.Cwd;
         var key = _explicitFlowPath ?? _selId;
-        var sessions = (_native?.Sessions ?? []).Where(s => string.Equals(WorkspaceKey(s), key, StringComparison.OrdinalIgnoreCase)).ToList();
-        var cwd = sessions.Select(s => s.Cwd).FirstOrDefault(c => !string.IsNullOrEmpty(c)) ?? key;
-        return new { repoPath = cwd, projectId = key, days = _flowDays };
+        return sessions.Where(s => string.Equals(WorkspaceKey(s), key, StringComparison.OrdinalIgnoreCase))
+            .Select(s => s.Cwd).FirstOrDefault(c => !string.IsNullOrEmpty(c)) ?? key;
+    }
+
+    private object BuildFlowParams() => _selKind switch
+    {
+        SelectionKind.Task when _selectedTaskDetail is { } t => new { taskId = t.TaskId, repoPath = t.RepoPath, days = _flowDays },
+        SelectionKind.NativeSession => new { sessionId = _selId, repoPath = SelectedRepoPath(), days = _flowDays },
+        _ => new { repoPath = SelectedRepoPath(), projectId = _explicitFlowPath ?? _selId, days = _flowDays },
+    };
+
+    private async Task RefreshChangesAsync(bool force)
+    {
+        if (!CanShowFlow() || _viewMode != ProjectViewMode.Changes) return;
+        var path = SelectedRepoPath();
+        var key = $"{path}:{_changeDays}";
+        if (_changesLoading && !force && key == _changesKey) return;
+        EnsureFlowHostMounted();
+        var host = _flowControl!;
+        // 连着刷新几次，或者中途换了项目，只认最后一次的结果
+        var ticket = ++_changesTicket;
+        if (key != _changesKey)
+        {
+            _changesKey = key;
+            _lastChanges = null;
+            _changesProblem = string.IsNullOrEmpty(path) ? "这里没有关联的目录，看不了改动。" : null;
+            host.PushChanges(null);
+            PushChangesState();
+        }
+        _changesLoading = !string.IsNullOrEmpty(path);
+        if (string.IsNullOrEmpty(path)) return;
+
+        try
+        {
+            if (host.IsListMode)
+            {
+                var text = await Svc.Call<string>("projectChanges", new { repoPath = path, days = _changeDays, text = true }, FlowTimeoutMs);
+                if (ticket == _changesTicket && _viewMode == ProjectViewMode.Changes) host.ShowText(text);
+                return;
+            }
+            var changes = await Svc.Call<JsonElement>("projectChanges", new { repoPath = path, days = _changeDays }, FlowTimeoutMs);
+            if (ticket != _changesTicket || _viewMode != ProjectViewMode.Changes || !IsLoaded || App.Instance.Window is null) return;
+            // 拉取失败的提示留到手动刷新，读取失败的读到了就撤掉
+            if (_changesFailed || force) _changesProblem = null;
+            _changesFailed = false;
+            ShowChanges(changes);
+        }
+        catch (Exception ex)
+        {
+            if (ticket != _changesTicket || !IsLoaded) return;
+            _changesFailed = true;
+            _changesProblem = ex.Message;
+            PushChangesState();
+        }
+        finally
+        {
+            if (ticket == _changesTicket) _changesLoading = false;
+        }
+    }
+
+    private void ShowChanges(JsonElement changes)
+    {
+        _lastChanges = changes;
+        if (changes.GetProperty("project").GetProperty("name").GetString() is { } name && name != _flowProjectName)
+        {
+            _flowProjectName = name;
+            RenderFlowStageHeader();
+        }
+        _flowControl?.PushChanges(changes);
+        PushChangesState();
+    }
+
+    private string? ChangesRoot => _lastChanges?.GetProperty("project").GetProperty("repoRoot").GetString();
+
+    private void PushChangesState() => _flowControl?.SetChangesState(_changesProblem, ChangesRoot is { } root && _fetching.Contains(root));
+
+    /// <summary>用户点了「拉取远端」。整个视图只有这一步联网</summary>
+    private async Task FetchRemotesAsync()
+    {
+        if (ChangesRoot is not { } root || !_fetching.Add(root)) return;
+        var key = _changesKey;
+        _changesProblem = null;
+        PushChangesState();
+        string? problem;
+        JsonElement? fetched = null;
+        try
+        {
+            var result = await ChorusCli.RunAsync(["changes", "--fetch", $"--project={root}", $"--days={_changeDays}"]);
+            problem = result.Ok ? null : result.ErrorMessage;
+            fetched = result.Json;
+        }
+        catch (Exception ex)
+        {
+            problem = ex.Message;
+        }
+        _fetching.Remove(root);
+        if (root != ChangesRoot) return;
+        _changesProblem = problem;
+        if (fetched is not { } changes || key != _changesKey || _viewMode != ProjectViewMode.Changes)
+        {
+            PushChangesState();
+            return;
+        }
+        // 比拉取更早开始的读取作废
+        _changesTicket++;
+        _changesLoading = false;
+        ShowChanges(changes);
     }
 
     private async Task RefreshFlowAsync(bool force)
     {
         if (!CanShowFlow() || _viewMode != ProjectViewMode.Flow) return;
         if (_flowLoading && !force) return;
-        var queryKey = $"{_selKind}:{_selId}:{_explicitFlowPath}:{_flowDays}";
+        string Key() => $"{_selKind}:{_selId}:{_explicitFlowPath}:{_flowDays}";
+        var queryKey = Key();
         // Worktree changes need not change any session or task metadata.
         if (!force && queryKey == _flowQueryKey && _lastFlowGraph is not null &&
             Environment.TickCount64 - _lastFlowRefresh < 30_000) return;
@@ -666,8 +803,8 @@ internal sealed class WorkspacePage : PageBase
         try
         {
             EnsureFlowHostMounted();
-            var graph = await Svc.Call<JsonElement>("projectFlow", BuildFlowParams());
-            if (!IsLoaded || _viewMode != ProjectViewMode.Flow || App.Instance.Window is null) return;
+            var graph = await Svc.Call<JsonElement>("projectFlow", BuildFlowParams(), FlowTimeoutMs);
+            if (!IsLoaded || _viewMode != ProjectViewMode.Flow || App.Instance.Window is null || queryKey != Key()) return;
 
             _lastFlowGraph = graph;
             _flowQueryKey = queryKey;

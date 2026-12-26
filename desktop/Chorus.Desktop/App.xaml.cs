@@ -80,7 +80,7 @@ public partial class App : Application
         UpdateTray();
     }
 
-    /// <summary>--tab overview|tasks|history|settings 切标签；--open d12 / t_xxx 直接打开派遣或任务；--project DIR --flow 打开项目信息流图</summary>
+    /// <summary>--tab overview|tasks|history|settings 切标签；--open d12 / t_xxx 直接打开派遣或任务；--project DIR 加 --flow 或 --changes 打开协作图或「改动」</summary>
     private void OpenFromArgs(IReadOnlyList<string> argv)
     {
         if (Window is null) return;
@@ -88,6 +88,7 @@ public partial class App : Application
         string? flowScreenshot = null;
         string? projectPath = null;
         var openFlow = argv.Contains("--flow");
+        var openChanges = argv.Contains("--changes");
         for (var i = 0; i + 1 < argv.Count; i++)
         {
             var value = argv[i + 1];
@@ -105,9 +106,9 @@ public partial class App : Application
             if (value.Length > 1 && value[0] == 'd' && long.TryParse(value[1..], out var id)) Window.Navigator.Push(new Pages.DispatchDetailPage(id));
             else if (value.StartsWith("t_", StringComparison.Ordinal)) Window.OpenTaskInWorkspace(value);
         }
-        if (!string.IsNullOrWhiteSpace(projectPath) || openFlow)
+        if (!string.IsNullOrWhiteSpace(projectPath) || openFlow || openChanges)
         {
-            Window.OpenProjectFlowInWorkspace(projectPath, openFlow || !string.IsNullOrWhiteSpace(flowScreenshot));
+            Window.OpenProjectFlowInWorkspace(projectPath, openFlow || !string.IsNullOrWhiteSpace(flowScreenshot), changes: openChanges);
         }
         if (!string.IsNullOrWhiteSpace(screenshot) || !string.IsNullOrWhiteSpace(flowScreenshot))
         {
@@ -117,13 +118,13 @@ public partial class App : Application
             {
                 if (!string.IsNullOrWhiteSpace(flowPath))
                 {
-                    // 等待信息流画布收到真实图谱并完成首次排版渲染（最多 20 秒）
+                    // 等画布收到真实数据并完成首次排版渲染（最多 20 秒）
                     var deadline = Environment.TickCount64 + 20_000;
                     while (Environment.TickCount64 < deadline)
                     {
                         var ready = false;
                         var tcs = new TaskCompletionSource<bool>();
-                        UI?.TryEnqueue(() => { ready = Window?.HasRenderedFlowGraph == true; tcs.TrySetResult(ready); });
+                        UI?.TryEnqueue(() => { ready = Window?.HasRenderedCanvas == true; tcs.TrySetResult(ready); });
                         await tcs.Task;
                         if (ready) break;
                         await Task.Delay(350);

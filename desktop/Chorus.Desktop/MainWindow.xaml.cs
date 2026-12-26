@@ -237,10 +237,10 @@ public sealed partial class MainWindow : Window
         if (RootPage("workspace") is WorkspacePage wp) wp.SelectTask(taskId);
     }
 
-    public void OpenProjectFlowInWorkspace(string? repoPathOrId, bool openFlow = true, int? days = null)
+    public void OpenProjectFlowInWorkspace(string? repoPathOrId, bool openFlow = true, int? days = null, bool changes = false)
     {
         GoTo("workspace");
-        if (RootPage("workspace") is WorkspacePage wp) wp.OpenProjectFlow(repoPathOrId, openFlow, days);
+        if (RootPage("workspace") is WorkspacePage wp) wp.OpenProjectFlow(repoPathOrId, openFlow, days, changes);
     }
 
     public Task<bool> CaptureFlowCanvasPngAsync(string filePath)
@@ -250,8 +250,8 @@ public sealed partial class MainWindow : Window
         return Task.FromResult(false);
     }
 
-    public bool HasRenderedFlowGraph =>
-        _roots.TryGetValue("workspace", out var page) && page is WorkspacePage wp && wp.HasRenderedFlowGraph;
+    public bool HasRenderedCanvas =>
+        _roots.TryGetValue("workspace", out var page) && page is WorkspacePage wp && wp.HasRenderedCanvas;
 
     public void ResizeLogical(int width, int height)
     {

@@ -9,8 +9,8 @@ using Windows.UI;
 
 namespace Chorus.Desktop.Controls;
 
-// 纯离线 WebView2 交互式信息流图宿主：
-// - 懒加载：仅当用户在项目视图切到「信息流图」时初始化；隐藏进托盘时自动挂起（TrySuspendAsync）降低占用。
+// 纯离线 WebView2 宿主，「协作图」和「改动」两个视图共用一个页面：
+// - 懒加载：仅当用户切到这两个视图时初始化；隐藏进托盘时自动挂起（TrySuspendAsync）降低占用。
 // - 零网络端口：经 SetVirtualHostNameToFolderMapping 映射本地 Assets/flow 目录，并拦截一切外部网络请求。
 // - 双向通信：仅走 PostWebMessageAsJson / WebMessageReceived。
 internal sealed class FlowGraphHost : UserControl
@@ -28,19 +28,25 @@ internal sealed class FlowGraphHost : UserControl
     private bool _suspended;
     private bool _disposed;
     private bool _hasGraph;
+    private bool _hasChanges;
+    private bool _showChanges;
     private bool _listMode;
     private readonly ScrollViewer _list = new();
     private string? _pendingGraphJson;
+    private string? _pendingChangesJson;
+    private object? _changesState;
     private string? _pendingFocusNodeId;
 
     public event Action<string?>? NodeSelected;
     public event Action<string>? NodeOpenRequested;
     public event Action? RefreshRequested;
     public event Action<string>? ExportRequested;
+    /// <summary>open 切到「改动」视图；fetch 拉取远端</summary>
+    public event Action<string>? ChangesRequested;
 
     public bool IsReady => _ready && _core is not null && !_disposed;
     public bool IsListMode => _listMode;
-    public bool HasRenderedGraph => _ready && _hasGraph && !_disposed;
+    public bool HasRendered => _ready && (_showChanges ? _hasChanges : _hasGraph) && !_disposed;
 
     public FlowGraphHost()
     {
@@ -68,7 +74,7 @@ internal sealed class FlowGraphHost : UserControl
         if (_disposed || _listMode) return;
         if (_core is not null)
         {
-            if (_suspended) Resume();
+            Resume();
             return;
         }
         if (_initializing) return;
@@ -179,6 +185,52 @@ internal sealed class FlowGraphHost : UserControl
         }
     }
 
+    /// <summary>页面里显示「改动」还是协作图</summary>
+    public void ShowChanges(bool show)
+    {
+        _showChanges = show;
+        if (_ready) PostObject(new { type = "view", view = show ? "changes" : "graph" });
+    }
+
+    /// <summary>换项目时传 null，页面回到读取中</summary>
+    public void PushChanges(JsonElement? changes)
+    {
+        _pendingChangesJson = changes?.GetRawText();
+        if (_suspended) Resume();
+        PostChanges();
+    }
+
+    private void PostChanges()
+    {
+        _hasChanges = false;
+        if (!_ready || _core is null || _disposed) return;
+        try
+        {
+            _core.PostWebMessageAsJson("{\"type\":\"changes\",\"data\":" + (_pendingChangesJson ?? "null") + "}");
+            _hasChanges = _pendingChangesJson is not null;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("推送改动数据失败", ex);
+        }
+    }
+
+    public void SetChangesState(string? problem, bool fetching)
+    {
+        _changesState = new { type = "changesState", problem, fetching };
+        if (_ready) PostObject(_changesState);
+        else if (_listMode && problem is not null) ShowText(problem);
+    }
+
+    /// <summary>画布不可用时，用文字版代替</summary>
+    public void ShowText(string text)
+    {
+        var body = Ui.V(8, Ui.Caption("WebView2 画布不可用，已改成文字版。重启 Chorus 可重试。"), Ui.Mono(text));
+        body.Margin = new Thickness(16);
+        _list.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+        _list.Content = body;
+    }
+
     public void FocusNode(string nodeId)
     {
         _pendingFocusNodeId = nodeId;
@@ -281,6 +333,9 @@ internal sealed class FlowGraphHost : UserControl
                     _placeholder.Visibility = Visibility.Collapsed;
                     if (_webView is not null) _webView.Visibility = Visibility.Visible;
                     SyncTheme();
+                    ShowChanges(_showChanges);
+                    if (_changesState is not null) PostObject(_changesState);
+                    PostChanges();
                     if (_pendingGraphJson is not null) PushGraphRawJson(_pendingGraphJson);
                     if (_pendingFocusNodeId is not null)
                     {
@@ -301,6 +356,10 @@ internal sealed class FlowGraphHost : UserControl
                     break;
                 case "refresh":
                     RefreshRequested?.Invoke();
+                    break;
+                case "changes":
+                    var action = root.TryGetProperty("action", out var aProp) ? aProp.GetString() : null;
+                    if (action is "open" or "fetch") ChangesRequested?.Invoke(action);
                     break;
                 case "export":
                     var fmt = root.TryGetProperty("format", out var fProp) ? fProp.GetString() : null;
@@ -379,6 +438,7 @@ internal sealed class FlowGraphHost : UserControl
     {
         var body = Ui.V(8, Ui.Caption("WebView2 画布不可用，已切换到项目活动列表。重启 Chorus 可重试。"));
         body.Margin = new Thickness(16);
+        _list.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
         if (graph.TryGetProperty("lanes", out var lanes))
         {
             var sessions = lanes.EnumerateArray().Where(l => l.GetProperty("kind").GetString() == "session").ToList();

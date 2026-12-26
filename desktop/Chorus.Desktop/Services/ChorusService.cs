@@ -153,7 +153,7 @@ internal sealed class ChorusService
         _ui.TryEnqueue(() => a());
     }
 
-    public async Task<T> Call<T>(string method, object? parameters = null)
+    public async Task<T> Call<T>(string method, object? parameters = null, int timeoutMs = 30_000)
     {
         var bridge = _bridge;
         if (bridge is null || State != LinkState.Connected)
@@ -166,6 +166,6 @@ internal sealed class ChorusService
             }
             if (bridge is null || State != LinkState.Connected) throw new InvalidOperationException(Problem ?? "还没连上 Chorus");
         }
-        return await bridge.CallAsync<T>(method, parameters);
+        return await bridge.CallAsync<T>(method, parameters, timeoutMs);
     }
 }

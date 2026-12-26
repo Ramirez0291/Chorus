@@ -7,6 +7,8 @@ import type { ChorusConfig, CommandAction } from '../panel/types.js';
 import { CommandBuilder, detectCliPrefix, quoteArg } from '../panel/commands.js';
 import { ReadOnlyDb } from '../panel/readonly.js';
 import { FlowCacheDb } from './cache-db.js';
+import { changesText } from './changes-text.js';
+import { ChangesReader, describeChanges, fetchRemotes } from './changes.js';
 import { AgyExtractor } from './extractors/agy.js';
 import { ChorusExtractor } from './extractors/chorus.js';
 import type { ChorusData, ChorusDispatch, ChorusTask } from './extractors/chorus.js';
@@ -20,11 +22,12 @@ import { exportFlowGraph } from './export.js';
 import { buildProjectFlow, traceLineage } from './graph-builder.js';
 import { ProjectResolver, nearestCheckout, pathKey } from './project-resolver.js';
 import type { ResolvedProject } from './project-resolver.js';
-import type { FlowExportFormat, FlowExportResult, FlowNode, FlowNodeDetail, FlowProjectSummary, ProjectFlowGraph } from './types.js';
+import { FLOW_SCHEMA_VERSION } from './types.js';
+import type { FlowExportFormat, FlowExportResult, FlowNode, FlowNodeDetail, FlowProjectSummary, ProjectChanges, ProjectFlowGraph } from './types.js';
 
 export * from './types.js';
 export { FlowCacheDb, ProjectResolver, AgyExtractor, ClaudeExtractor, CodexExtractor, ChorusExtractor, GitExtractor, MemoryExtractor,
-  buildProjectFlow, traceLineage, exportFlowGraph };
+  buildProjectFlow, traceLineage, exportFlowGraph, changesText, fetchRemotes };
 export type { GraphInput } from './graph-builder.js';
 export type { ResolvedProject } from './project-resolver.js';
 
@@ -85,6 +88,7 @@ export class FlowService {
   private readonly chorus: ChorusExtractor;
   private readonly memory: MemoryExtractor;
   private readonly git = new GitExtractor();
+  private readonly changes = new ChangesReader(this.git);
   private readonly claude: ClaudeExtractor;
   private readonly agy: AgyExtractor;
   private readonly codex: CodexExtractor;
@@ -165,6 +169,21 @@ export class FlowService {
 
   async getProjectFlow(opts: Query): Promise<ProjectFlowGraph> {
     return (await this.load(opts)).graph;
+  }
+
+  /** 还没合进主干的改动，按文件汇总。只读本机的 Git 和会话记录，不联网 */
+  async getProjectChanges(opts: { projectId?: string; repoPath?: string; days?: number }): Promise<ProjectChanges> {
+    const now = this.opts.now?.() ?? Date.now();
+    const days = opts.days === undefined ? 14 : windowDays(opts.days);
+    const project = await this.resolver.resolve(opts.repoPath ?? opts.projectId ?? process.cwd());
+    if (!project.repoRoot) {
+      const { projectId, name, repoRoot, isGitRepo } = project;
+      return { schemaVersion: FLOW_SCHEMA_VERSION, generatedAt: new Date(now).toISOString(), project: { projectId, name, repoRoot, isGitRepo },
+        baseBranch: null, days, remotes: [], fetchedAt: null, lines: [], writers: [], files: [], totalFiles: 0, skipped: [], notes: [], warnings: [] };
+    }
+    const [scan, projects] = await Promise.all([this.changes.scan(project, days, now), this.discover(now - days * DAY)]);
+    const data = projects.find(item => item.project.projectId === project.projectId);
+    return describeChanges(scan, { project, sessions: data?.sessions ?? [], chorus: data?.chorus, days, now });
   }
 
   async getNodeDetail(opts: { projectId: string; nodeId: string; days?: number }): Promise<FlowNodeDetail> {

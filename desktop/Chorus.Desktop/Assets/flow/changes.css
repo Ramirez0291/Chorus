@@ -1,0 +1,59 @@
+/* 「改动」视图。盖在画布上面，配色和按钮沿用 flow.css */
+#changes { position: fixed; inset: 0; z-index: 10; display: none; flex-direction: column; background: var(--bg); }
+[data-view="changes"] #changes { display: flex; }
+#changes p { margin: 0; }
+#changes .sub { color: var(--sub); font-weight: 400; }
+#changes .bad { color: var(--critical-ink); }
+#changes .warn { color: var(--human-ink); }
+
+#changes > header {
+  flex: none; height: 38px; padding: 0 8px; display: flex; align-items: center; gap: 12px;
+  background: var(--panel); border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden;
+}
+#changes .summary { min-width: 0; display: flex; gap: 14px; overflow: hidden; }
+#changes > header > .sub { margin-left: auto; }
+#changes .tool { color: var(--text); border: 1px solid var(--line); }
+#changes .tool:disabled { color: var(--sub); cursor: default; background: none; }
+#changes .alerts { flex: none; margin: 0; padding: 8px 14px; list-style: none; color: var(--human-ink); border-bottom: 1px solid var(--line); user-select: text; }
+#changes .alerts:empty { display: none; }
+
+#changes .scroller { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--weak) transparent; }
+#changes .scroller:focus-visible { outline-width: 1px; }
+#changes table { min-width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; user-select: text; }
+#changes th, #changes td { padding: 6px 14px; text-align: left; vertical-align: top; font-weight: 400; background: var(--row, var(--bg)); }
+#changes th > div, #changes td > div { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 文件名和结论左右钉住，中间的列多了可以横着滚 */
+#changes tr > :first-child { position: sticky; left: 0; z-index: 1; }
+#changes tr > :last-child { position: sticky; right: 0; z-index: 1; width: 100%; min-width: 150px; }
+#changes tr > :first-child > div { max-width: 280px; }
+#changes thead th { position: sticky; top: 0; z-index: 2; padding: 10px 14px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+#changes thead tr > :first-child, #changes thead tr > :last-child { z-index: 3; }
+#changes .wide tr > :first-child { border-right: 1px solid var(--line); }
+#changes .wide tr > :last-child { border-left: 1px solid var(--line); }
+#changes .name { font-weight: 600; }
+#changes tbody tr:first-child > * { padding-top: 12px; }
+#changes tbody tr.bad { color: inherit; --row: color-mix(in srgb, var(--critical) 11%, var(--bg)); }
+#changes tbody tr.warn { color: inherit; --row: color-mix(in srgb, var(--human) 9%, var(--bg)); }
+#changes tbody tr:hover { --row: var(--hover); }
+#changes .hit { box-shadow: inset 2px 0 var(--critical); }
+#changes td > .bad, #changes td > .warn { font-weight: 600; }
+
+#changes .who { --c: var(--weak); display: flex; align-items: center; gap: 6px; color: var(--sub); }
+#changes .who span { overflow: hidden; text-overflow: ellipsis; }
+#changes .who i { flex: none; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--c); background: var(--c); }
+#changes .who.claude { --c: var(--claude); }
+#changes .who.codex { --c: var(--codex); }
+#changes .who.agy { --c: var(--agy); }
+#changes .who.signed i, #changes .who.none i { background: none; }
+#changes .who.on { color: var(--text); }
+#changes .who b { flex: none; font-weight: 400; color: var(--ok-ink); }
+#changes thead .who { margin-top: 2px; }
+
+#changes .foot { padding: 24px 14px 0; color: var(--sub); user-select: text; }
+#changes .foot:last-child { padding-bottom: 24px; }
+#changes .foot h2 { margin-bottom: 4px; color: var(--text); }
+#changes .blank { display: grid; justify-items: center; gap: 6px; padding: 18vh 24px 24px; text-align: center; }
+#changes .blank strong { font-size: 15px; font-weight: 600; }
+#changes .blank p { max-width: 36em; color: var(--sub); overflow-wrap: anywhere; }
+
+@media (max-width: 760px) { #changes > header > .sub { visibility: hidden; } }

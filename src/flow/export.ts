@@ -137,7 +137,8 @@ function html(graph: ProjectFlowGraph, assetsDir?: string): string {
   const data = '<script id="chorus-flow-data" type="application/json">' + safeJson + '</script>';
   const read = (name: string) => readFileSync(assetsDir ? path.join(assetsDir, name) : new URL('../../desktop/Chorus.Desktop/Assets/flow/' + name, import.meta.url), 'utf8');
   try {
-    let page = read('index.html');
+    // 「改动」视图只看本机当下的状态，不跟着导出
+    let page = read('index.html').replace(/<link\b[^>]*\bhref="changes\.css"[^>]*>\s*/i, '').replace(/<script\b[^>]*\bsrc="changes\.js"[^>]*>\s*<\/script\s*>\s*/i, '');
     const css = read('flow.css').replace(/<\/style/gi, '<\\/style');
     const js = read('flow.js').replace(/<\/script/gi, '<\\/script');
     const dataTag = /<script\b[^>]*\bid=["']chorus-flow-data["'][^>]*>[\s\S]*?<\/script\s*>/i;

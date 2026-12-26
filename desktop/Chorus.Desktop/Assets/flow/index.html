@@ -7,6 +7,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Chorus Flow</title>
 <link rel="stylesheet" href="flow.css">
+<link rel="stylesheet" href="changes.css">
 </head>
 <body>
 <header id="bar" role="toolbar" aria-label="信息流图工具栏">
@@ -23,7 +24,7 @@
   </div>
   <div class="grow"></div>
   <div id="stats" aria-label="统计"></div>
-  <button type="button" class="tool warn" id="btn-changes" popovertarget="pop-changes" title="查看 Git 工作区当前未提交的文件" hidden></button>
+  <button type="button" class="tool warn" id="btn-changes" title="到「改动」里看这些文件是谁改的" hidden></button>
   <button type="button" class="tool warn" id="btn-warn" popovertarget="pop-warn" title="图谱警告" hidden></button>
   <button type="button" class="tool" popovertarget="pop-layers" title="图层与过滤" aria-label="图层与过滤">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 14 5 8 8 2 5ZM2 8l6 3 6-3M2 11l6 3 6-3"/></svg><span>图层与过滤</span>
@@ -63,7 +64,6 @@
   <button type="button" data-format="json">JSON 数据</button>
 </div>
 
-<div id="pop-changes" class="pop" popover="auto" aria-label="当前未提交的文件"></div>
 <div id="pop-warn" class="pop" popover="auto"><h2>图谱警告</h2><ul id="warn-list"></ul></div>
 
 <main id="stage">
@@ -106,5 +106,6 @@
   <div id="toast" role="status" aria-live="polite"></div>
 </main>
 <script src="flow.js"></script>
+<script src="changes.js"></script>
 </body>
 </html>

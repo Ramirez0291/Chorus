@@ -4,18 +4,21 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { ProjectChanges } from '../../src/flow/types.js';
 import { runBridge } from '../../src/panel/bridge.js';
 import { seedPanelDemo } from '../panel/seed.js';
+import { cleanUp, repository } from './repository.js';
 
 const tempDirs: string[] = [];
 afterEach(() => {
   while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  cleanUp();
 });
 
 describe('Chorus Flow：Bridge 协议方法与离线 WebView2 前端安全红线', () => {
-  it('Assets/flow 三文件满足 MakePri 简单命名、有效语法、严格 CSP 与零危险 DOM/网络槽', () => {
+  it('Assets/flow 里的文件满足 MakePri 简单命名、有效语法、严格 CSP 与零危险 DOM/网络槽', () => {
     const dir = path.resolve('desktop', 'Chorus.Desktop', 'Assets', 'flow');
-    for (const file of ['index.html', 'flow.css', 'flow.js']) {
+    for (const file of ['index.html', 'flow.css', 'flow.js', 'changes.css', 'changes.js']) {
       const full = path.join(dir, file);
       expect(existsSync(full), `Missing ${file}`).toBe(true);
       expect(readFileSync(full, 'utf8').length).toBeGreaterThan(100);
@@ -28,16 +31,17 @@ describe('Chorus Flow：Bridge 协议方法与离线 WebView2 前端安全红线
     expect(html).toContain('name="color-scheme"');
     expect(html).not.toMatch(/https?:\/\//i);
 
-    const js = readFileSync(path.join(dir, 'flow.js'), 'utf8');
-    for (const forbidden of ['innerHTML', 'outerHTML', 'document.write', 'eval(', 'fetch(', 'XMLHttpRequest', 'WebSocket']) {
-      expect(js, `Forbidden sink/network API found: ${forbidden}`).not.toContain(forbidden);
+    for (const script of ['flow.js', 'changes.js']) {
+      const js = readFileSync(path.join(dir, script), 'utf8');
+      for (const forbidden of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'fetch(', 'XMLHttpRequest', 'WebSocket']) {
+        expect(js, `Forbidden sink/network API found in ${script}: ${forbidden}`).not.toContain(forbidden);
+      }
+      // 使用 Node.js 原生语法检查校验
+      execFileSync(process.execPath, ['--check', path.join(dir, script)], { stdio: 'pipe' });
     }
-
-    // 使用 Node.js 原生语法检查校验 flow.js
-    execFileSync(process.execPath, ['--check', path.join(dir, 'flow.js')], { stdio: 'pipe' });
   });
 
-  it('chorus bridge 只读暴露 flowProjects / projectFlow / flowNodeDetail / exportFlow 并严格校验参数', async () => {
+  it('chorus bridge 只读暴露 flowProjects / projectFlow / projectChanges / flowNodeDetail / exportFlow 并严格校验参数', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'chorus-flow-bridge-'));
     tempDirs.push(home);
     mkdirSync(home, { recursive: true });
@@ -88,6 +92,13 @@ describe('Chorus Flow：Bridge 协议方法与离线 WebView2 前端安全红线
       // 非法导出格式被白名单拒绝
       const badFmt = await call(4, 'exportFlow', { projectId: graph.project.projectId, format: 'exe' });
       expect(badFmt.type).toBe('error');
+
+      const { repo, put } = repository(['a.ts']);
+      put(repo, 'a.ts', { 3: 'x' });
+      const changes = (await call(5, 'projectChanges', { repoPath: repo, days: 30 })).result as ProjectChanges;
+      expect(changes).toMatchObject({ days: 30, baseBranch: 'main', totalFiles: 1, files: [{ path: 'a.ts', cells: [{ uncommitted: true, writers: [] }] }] });
+      expect((await call(6, 'projectChanges', { repoPath: repo, text: true })).result).toMatch(/a\.ts +\+1 -1\* \?/);
+      expect((await call(7, 'projectChanges', { days: 14 })).type).toBe('error');
     } finally {
       input.end();
       await bridgePromise;

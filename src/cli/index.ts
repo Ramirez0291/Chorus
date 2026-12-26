@@ -18,6 +18,7 @@ import { passBaton, ringWorker } from '../relay.js';
 import { executeDispatch, runDispatch, scanOrphans, type RunnerDeps } from '../runner.js';
 import { takeOpinions } from '../tidy.js';
 import { FlowService, type FlowExportFormat } from '../flow/index.js';
+import { changesCommand } from './changes-cli.js';
 import { runMemoryCliCommand } from './memory-cli.js';
 import { hookCommand, waitAsHook, waitInShell, workflowCommand } from './relay-cli.js';
 
@@ -84,6 +85,9 @@ Agent 人格与全局规则
   chorus bridge                            桌面应用的数据通道（标准输入输出上的 JSON 行，不开端口）
   chorus flow [projects] [--project DIR] [--task ID] [--days N] [--export svg|html|mermaid|json]
                                            聚合项目级跨厂商信息流图（主会话、子代理波次、产出文件与 Git 树）
+  chorus changes [--project DIR] [--days N] [--all] [--watch] [--fetch]
+                                           几个窗口、几个分支同时在改时看全貌：哪些文件还没合并、谁改的、合起来会不会冲突
+                                           只读，不联网。--watch 停在这儿自动刷新，--fetch 先拉取一次远端
 
 全局：--home DIR（默认 $CHORUS_HOME 或 ~/.chorus）  --json`;
 
@@ -158,6 +162,9 @@ const OPTIONS = {
   ask: { type: 'string' },
   days: { type: 'string' },
   export: { type: 'string' },
+  fetch: { type: 'boolean' },
+  watch: { type: 'boolean' },
+  all: { type: 'boolean' },
   'no-redact': { type: 'boolean' },
 } as const;
 
@@ -252,6 +259,10 @@ export async function main(argv: string[]): Promise<number> {
     const { runBridge } = await import('../panel/bridge.js');
     await runBridge({ home, input: process.stdin, output: process.stdout, version: VERSION });
     return 0;
+  }
+
+  if (cmd === 'changes') {
+    return changesCommand(home, { ...values, project: values.project ?? values.repo ?? sub }, (data, text) => out(values, data, text));
   }
 
   if (cmd === 'adapters') {

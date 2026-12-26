@@ -40,7 +40,8 @@ export function weekBounds(now: number, offset: number) {
 }
 
 const hidden = '内容可能包含密钥，已隐藏';
-const meta = /^(?:<[^>]+>|# AGENTS\.md|# Chorus 交接包|\[Request interrupted|\[SUGGESTION MODE)/i;
+/** 工具塞进对话的内容，不是人说的话 */
+export const meta = /^(?:<[^>]+>|# AGENTS\.md|# Chorus 交接包|\[Request interrupted|\[SUGGESTION MODE)/i;
 const rationale = /因为|为了|原因是|考虑到|之所以|因此|决定采用|改用|选择了|\b(?:because|due to|decided to|so that|in order to)\b/i;
 
 function rationaleExcerpt(text: string) {
