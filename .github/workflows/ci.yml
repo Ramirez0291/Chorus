@@ -53,3 +53,49 @@ jobs:
             -p:Platform=x64 `
             -nologo `
             -v:minimal
+
+      # 编译过不等于打得开：拿演示数据真开几次，每次拍一张图就退出。拍不成不影响这一轮的结论
+      - name: Open Chorus.Desktop and take screenshots
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          $demo = Join-Path $env:RUNNER_TEMP demo
+          $shots = Join-Path $env:RUNNER_TEMP shots
+          $settings = Join-Path $env:LOCALAPPDATA Chorus
+          New-Item -ItemType Directory -Force $shots, $settings | Out-Null
+          $taskId = (npx tsx tests/panel/seed-cli.ts $demo | ConvertFrom-Json).tasks.checkout
+          $exe = (Get-ChildItem desktop/Chorus.Desktop/bin -Recurse -Filter Chorus.exe | Select-Object -First 1).FullName
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Null } catch { 'Keeping the default resolution' }
+
+          function Shot([string]$name, [string]$open, [string]$theme = 'light', [string]$size = '1160x1000') {
+            Set-Content (Join-Path $settings desktop.json) "{`"theme`":`"$theme`"}"
+            $png = Join-Path $shots "$name.png"
+            $capture = if ($open -match '--flow') { '--flow-screenshot' } else { '--screenshot' }
+            $app = [Diagnostics.Process]::Start($exe, "--home $demo --size $size $open $capture $png")
+            if (-not $app.WaitForExit(45000)) { $app.Kill(); $app.WaitForExit() }
+            if (-not (Test-Path $png)) { $script:failed = $true; "${name}: no picture, exit code $($app.ExitCode)" }
+          }
+          Shot home '--tab workspace'
+          Shot home-dark '--tab workspace' dark
+          Shot home-narrow '--tab workspace' light 780x520
+          Shot task "--open $taskId"
+          Shot memory '--tab memory'
+          Shot personas-dark '--tab personas' dark
+          Shot usage '--tab usage'
+          Shot settings '--tab settings'
+          Shot flow "--project $PWD --flow"
+
+          Get-ChildItem $shots | ForEach-Object { "$($_.Name)  $($_.Length) bytes" }
+          if ($failed) {
+            Get-Content (Join-Path $settings desktop.log) -Tail 40 -ErrorAction SilentlyContinue
+            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2 } -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
+            exit 1
+          }
+
+      - name: Upload screenshots
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-screenshots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
