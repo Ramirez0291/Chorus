@@ -8,6 +8,9 @@ import type { CommandAction, GateView, HandoffView } from '../panel/types.js';
 
 export const FLOW_SCHEMA_VERSION = 1;
 
+/** 最近这么久还有动静的会话算正在用。侧栏、协作图和「改动」视图都按这个判断 */
+export const ACTIVE_WINDOW_MS = 10 * 60_000;
+
 export type FlowConfidence = 'exact' | 'strong' | 'inferred';
 export type FlowActor = Vendor | 'human' | 'chorus' | 'git';
 export type FlowLaneKind = 'human' | 'session' | 'artifacts' | 'git';
@@ -258,6 +261,7 @@ export interface FlowArtifactSummary {
   relPath: string;
   absPath: string | null;
   kind: 'code_file' | 'doc_artifact' | 'memory';
+  /** 文件现在在哪：merged 进了主干；in_worktree 提交在别的分支上；uncommitted 还没提交；superseded 改回去了或者没了；artifact_only 不归 Git 管 */
   status: 'merged' | 'in_worktree' | 'uncommitted' | 'superseded' | 'artifact_only';
   vendors: Vendor[];
   sessionIds: string[];
@@ -271,7 +275,9 @@ export interface FlowArtifactSummary {
 }
 
 export interface FlowGitBranch {
+  /** 只在远端有的分支带远端名，如 origin/feat/x */
   name: string;
+  isRemote: boolean;
   headSha: string;
   isBase: boolean;
   isHead: boolean;
@@ -279,7 +285,9 @@ export interface FlowGitBranch {
   worktreePath: string | null;
   taskId: string | null;
   dispatchId: number | null;
+  /** 提交已在主干，或者内容已经以别的提交进了主干（摘取、变基过） */
   mergedIntoBase: boolean;
+  /** 主干上还没有的提交数，内容已在主干的不算 */
   aheadOfBase: number;
 }
 

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { readActivities } from '../core/activity.js';
 import type { ReadOnlyDb } from './readonly.js';
 import { VENDORS, type Vendor } from '../core/types.js';
+import { ACTIVE_WINDOW_MS } from '../flow/types.js';
 import { UsageFileEvents, workspace, type UsageFile } from './native-usage-events.js';
 import type { NativeSessionSummary, NativeTokenCounts, NativeUsagePeriod, NativeUsageReport, QuotaWindow, UsageEvent } from './types.js';
 
@@ -312,7 +313,7 @@ export class NativeUsage {
       sessions: [...sessions.values()].map(({ summary }) => summary).concat(reported)
         .filter(s => s.lastAt >= since)
         .sort((a, b) => b.lastAt - a.lastAt || a.id.localeCompare(b.id)).slice(0, 40)
-        .map(s => ({ ...s, workspace: workspace(s.cwd), active: at - s.lastAt <= 10 * 60_000 })),
+        .map(s => ({ ...s, workspace: workspace(s.cwd), active: at - s.lastAt <= ACTIVE_WINDOW_MS })),
     };
   }
 }

@@ -21,7 +21,7 @@ interface ProcessInput {
   onStdoutLine?: (line: string) => void;
 }
 
-interface ProcessResult {
+export interface ProcessResult {
   exitCode: number | null;
   stdout: string;
   stderr: string;

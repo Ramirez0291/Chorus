@@ -37,7 +37,7 @@ const STATUS = {
   ok: '正常', running: '运行中', waiting: '等待中', failed: '失败', abandoned: '已放弃', fenced: '已拦截',
   pending: '待审批', unmerged: '待合并', uncommitted: '未提交',
 };
-const ART_STATUS = { merged: '已合入', in_worktree: 'worktree 待合', uncommitted: '未提交', superseded: '已被取代', artifact_only: '仅产物' };
+const ART_STATUS = { merged: '已合入', in_worktree: 'worktree 待合', uncommitted: '未提交', superseded: '已改回或删掉', artifact_only: '仅产物' };
 const CONF = { exact: '确证', strong: '强关联', inferred: '推断' };
 const PATTERN = { deepsearch: 'DeepSearch', swarm: 'Swarm', parallel_subagents: '并行子代理', cross_vendor_fanout: '跨厂商扇出' };
 const DASH = { exact: [], strong: [6, 4], inferred: [1.5, 4] };

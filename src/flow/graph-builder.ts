@@ -10,7 +10,7 @@ import type { FlowMemory } from './extractors/memory.js';
 import type { AgentSpawn, ChorusAnchor, NativeSession } from './extractors/types.js';
 import type { ResolvedProject } from './project-resolver.js';
 import { pathKey } from './project-resolver.js';
-import { FLOW_SCHEMA_VERSION } from './types.js';
+import { ACTIVE_WINDOW_MS, FLOW_SCHEMA_VERSION } from './types.js';
 import type { FlowActor, FlowArtifactSummary, FlowEdge, FlowLane, FlowNode, FlowNodeStatus, FlowStats, ProjectFlowGraph } from './types.js';
 import { buildWaves } from './waves.js';
 import type { WaveCandidate, WaveContext } from './waves.js';
@@ -132,6 +132,14 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
     if (session.parentId) parentsBySession.set(key, session.vendor + ':' + session.parentId);
     for (const spawn of session.spawns) if (spawn.agentId) parentsBySession.set(session.vendor + ':' + spawn.agentId, key);
   }
+  const quiet = (session: NativeSession) => now - session.lastAt > ACTIVE_WINDOW_MS;
+  // 窗口关了、进程没了，日志就断在半路，不会再写结束记录。太久没动静的不当它还在跑
+  const settled = (status: FlowNodeStatus, session: NativeSession) => status === 'running' && quiet(session) ? 'ok' : status;
+  // 子代理还在忙，开它的窗口就算在用
+  const busy = new Set<string>();
+  for (const session of sessions) if (!quiet(session)) {
+    for (let key: string | undefined = keyOf(session); key && !busy.has(key); key = parentsBySession.get(key)) busy.add(key);
+  }
   for (const session of sessions) {
     const key = keyOf(session);
     const matching = forNative(session);
@@ -153,11 +161,11 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
       vendor: session.vendor, sessionId: session.id, taskId: first?.taskId, dispatchId: first?.id, sublabel: laneSub || null,
       cwd: session.cwd, worktreePath: first?.worktreePath, branch: first?.branch ?? session.branch, model: session.model ?? first?.model,
       effort: session.effort ?? first?.effort, ...tokenFields(session.usage ?? first?.usage ?? null),
-      active: ACTIVE.has(session.status ?? 'ok') || matching.some(dispatch => ACTIVE.has(flowStatus(dispatch))) });
+      active: busy.has(key) || matching.some(dispatch => ACTIVE.has(flowStatus(dispatch))) });
     if (first) continue;
     const node: FlowNode = { id: 'session:' + key, kind: parent ? 'subagent' : 'session_turn', laneId: id, actor: session.vendor, vendor: session.vendor,
-      label: session.client ?? session.model ?? session.vendor, subtitle: session.client ? '会话摘要 · 主动上报' : session.role ?? session.branch, at: session.startedAt, endAt: session.finishedAt,
-      status: session.status ?? 'ok', summary: summary(session.finalText), sessionId: session.id, depth: session.depth ?? (parent ? 1 : 0),
+      label: session.client ?? session.model ?? session.vendor, subtitle: session.client ? '会话摘要 · 主动上报' : session.role ?? session.branch, at: session.startedAt,
+      endAt: session.finishedAt ?? (session.status === 'running' && quiet(session) ? session.lastAt : undefined), status: settled(session.status ?? 'ok', session), summary: summary(session.finalText), sessionId: session.id, depth: session.depth ?? (parent ? 1 : 0),
       model: session.model, effort: session.effort, role: session.role, branch: session.branch, ...tokenFields(session.usage) };
     roots.set(key, node);
     addNode(node, session.finalText);
@@ -241,7 +249,7 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
       const node: FlowNode = { id, kind: 'subagent', laneId: parent.laneId, parentNodeId: parent.id, vendor: owner.vendor, actor: owner.vendor,
         at: spawn.at || session?.startedAt || parent.at, endAt, absorbAt: spawn.absorbAt, depth,
         durationMs: spawn.durationMs ?? (endAt === undefined ? null : Math.max(0, endAt - (spawn.at || session?.startedAt || parent.at))),
-        status: spawn.status ?? session?.status ?? (endAt === undefined ? 'running' : 'ok'),
+        status: settled(spawn.status ?? session?.status ?? (endAt === undefined ? 'running' : 'ok'), session ?? owner),
         label: short(spawn.description ?? spawn.role ?? session?.role ?? 'Subagent'),
         role: spawn.role ?? session?.role, model: spawn.model ?? session?.model, agentType: spawn.agentType, requestShape: spawn.requestShape,
         summary: summary(result), returnChars: spawn.returnChars ?? session?.finalChars ?? result?.length,
@@ -489,7 +497,7 @@ export function buildProjectFlow(input: GraphInput, detailText?: Map<string, str
     for (const edit of normalized) {
       const id = 'file:' + edit.key;
       const commit = match && attribution.includes(match, edit) ? gitNodes.get(match.commit.sha) : undefined;
-      const status = commit ? (commit.mergedIntoBase ? 'merged' : 'in_worktree') : attribution.unmergedStatus(source, edit);
+      const status = commit ? (commit.mergedIntoBase ? 'merged' : 'in_worktree') : attribution.currentStatus(source, edit);
       const artifact = artifactByKey.get(edit.key) ?? {
         nodeId: id, relPath: edit.relPath, absPath: edit.absPath, kind: edit.kind, status, vendors: [], sessionIds: [], editCount: 0,
         insertions: 0, deletions: 0, firstAt: edit.at, lastAt: edit.at, commitShas: [], branches: [],
@@ -611,6 +619,7 @@ function summarize(lanes: FlowLane[], nodes: FlowNode[], edges: FlowEdge[], wave
   const approvals = nodes.filter(node => node.kind === 'human_approval');
   const commits = nodes.filter(node => node.kind === 'git_commit');
   const byId = new Map(nodes.map(node => [node.id, node]));
+  const drawn = new Set(commits.map(node => node.commitSha));
   return { sessions, subagents: subagents.length, maxSubagentDepth: subagents.reduce((depth, node) => Math.max(depth, node.depth ?? 1), 0),
     burstWaves: waves, crossVendorDispatches: dispatches.filter(node => {
       const parent = byId.get(node.parentNodeId ?? '');
@@ -621,7 +630,8 @@ function summarize(lanes: FlowLane[], nodes: FlowNode[], edges: FlowEdge[], wave
     memoryLinks: edges.filter(edge => edge.kind === 'memory_write' || edge.kind === 'memory_read').length,
     filesOutput: artifacts.filter(item => item.kind === 'code_file').length, docArtifacts: artifacts.filter(item => item.kind === 'doc_artifact').length,
     commitsTotal: commits.length, commitsMerged: commits.filter(node => node.mergedIntoBase).length,
-    unmergedBranches: git.branches.filter(branch => !branch.isBase && !branch.mergedIntoBase).length,
+    // 远端分支只数这段时间里动过的，别人很久以前推的不用你来合
+    unmergedBranches: git.branches.filter(branch => !branch.isBase && !branch.mergedIntoBase && (!branch.isRemote || drawn.has(branch.headSha))).length,
     staleFenced: edges.filter(edge => edge.kind === 'stale_fenced').length,
     totalTokens: Object.values(byVendor).reduce((total, vendor) => total + vendor.tokens, 0), byVendor };
 }

@@ -1,6 +1,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { runProcess } from '../adapters/process.js';
+import type { ProcessResult } from '../adapters/process.js';
 import type { FlowProjectSummary } from './types.js';
 
 export type ResolvedProject = Pick<FlowProjectSummary, 'projectId' | 'name' | 'repoRoot' | 'gitCommonDir' | 'isGitRepo'>;
@@ -73,16 +74,20 @@ export function relativeTo(root: string, file: string): string | null {
   return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? null : rel.split(path.sep).join('/');
 }
 
-export async function readGit(cwd: string, args: string[]): Promise<string | null> {
+/** 跑一条 git：不抢锁、不弹密码框、缺对象也不联网去补，不受外面 GIT_* 变量影响。目录不在了返回 null */
+export async function runGit(cwd: string, args: string[],
+  opts: { env?: NodeJS.ProcessEnv; stdin?: string; timeoutMs?: number } = {}): Promise<ProcessResult | null> {
   if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) return null;
-  const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' };
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' };
   for (const name of Object.keys(env)) {
-    if (/^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/i.test(name)) {
-      delete (env as NodeJS.ProcessEnv)[name];
-    }
+    if (/^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/i.test(name)) delete env[name];
   }
-  const result = await runProcess({ bin: 'git', args, cwd, env });
-  return result.exitCode === 0 ? result.stdout : null;
+  return runProcess({ bin: 'git', args, cwd, stdin: opts.stdin, timeoutMs: opts.timeoutMs, env: { ...env, ...opts.env } });
+}
+
+export async function readGit(cwd: string, args: string[]): Promise<string | null> {
+  const result = await runGit(cwd, args);
+  return result?.exitCode === 0 ? result.stdout : null;
 }
 
 export class ProjectResolver {

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathKey, relativeTo } from './project-resolver.js';
 import type { ResolvedProject } from './project-resolver.js';
@@ -61,14 +62,19 @@ export class CommitAttribution {
     }
   }
 
-  private firstCommit(edit: NormalizedEdit, branchName?: string): GitCommit | undefined {
+  /** 这次编辑所在分支的全部提交。分支在本地删了、远端还留着的，用远端那份 */
+  private history(edit: NormalizedEdit, branchName?: string): Set<string> | undefined {
     const checkout = edit.checkout;
-    if (edit.kind !== 'code_file' || !checkout || !edit.at) return undefined;
-    const branch = branchName ? this.git.branches.find(b => b.name === branchName)
-      : this.git.branches.find(b => b.worktreePath && pathKey(checkout) === pathKey(b.worktreePath));
+    const branch = branchName ? this.git.branches.find(b => b.name === branchName) ?? this.git.branches.find(b => b.isRemote && b.name.slice(b.name.indexOf('/') + 1) === branchName)
+      : checkout ? this.git.branches.find(b => b.worktreePath && pathKey(checkout) === pathKey(b.worktreePath)) : undefined;
     if (branchName && !branch) return undefined;
     const head = branch?.headSha ?? this.git.baseSha;
-    const history = head ? this.git.ancestors.get(head) : undefined;
+    return head ? this.git.ancestors.get(head) : undefined;
+  }
+
+  private firstCommit(edit: NormalizedEdit, branchName?: string): GitCommit | undefined {
+    if (edit.kind !== 'code_file' || !edit.checkout || !edit.at) return undefined;
+    const history = this.history(edit, branchName);
     if (!history) return undefined;
     let first: GitCommit | undefined;
     let ambiguous = false;
@@ -131,17 +137,24 @@ export class CommitAttribution {
       && this.filesByCommit.get(match.commit.sha)?.has(relKey(edit.relPath)) === true;
   }
 
+  /** 提交在主干上，或者内容已经以别的提交进了主干 */
   merged(sha: string): boolean {
-    return !!this.git.baseSha && this.git.ancestors.get(this.git.baseSha)?.has(sha) === true;
+    return this.git.landed.has(sha) || !!this.git.baseSha && this.git.ancestors.get(this.git.baseSha)?.has(sha) === true;
   }
 
-  unmergedStatus(source: EditSource, edit: NormalizedEdit): FlowArtifactSummary['status'] {
-    if (edit.kind === 'doc_artifact') return 'artifact_only';
-    const dirty = edit.checkout ? this.git.dirty.get(pathKey(edit.checkout)) : undefined;
+  /** 对不上具体提交的编辑，看这个文件现在到底在哪。只说明内容的去向，不认定是哪次提交带走的 */
+  currentStatus(source: EditSource, edit: NormalizedEdit): FlowArtifactSummary['status'] {
+    if (edit.kind === 'doc_artifact' || !edit.checkout) return 'artifact_only';
+    const dirty = this.git.dirty.get(pathKey(edit.checkout));
     if (dirty && [...dirty].some(file => relKey(file) === relKey(edit.relPath))) return 'uncommitted';
-    if (source.worktree || (edit.checkout && this.git.branches.some(branch => branch.isChorusWorktree
-      && branch.worktreePath && pathKey(branch.worktreePath) === pathKey(edit.checkout!)))
-      || this.git.branches.some(branch => branch.name === source.branch && !branch.mergedIntoBase)) return 'in_worktree';
-    return 'uncommitted';
+    const touching = this.byFile.get(relKey(edit.relPath)) ?? [];
+    const later = touching.filter(commit => commit.at >= edit.at - 999);
+    // 先看它自己那条分支上紧接着的提交，没有再看别的分支
+    const history = this.history(edit, edit.branch ?? source.branch);
+    const next = later.filter(commit => history?.has(commit.sha)).sort((a, b) => a.at - b.at)[0];
+    if (next) return this.merged(next.sha) ? 'merged' : 'in_worktree';
+    if (later.length) return later.some(commit => this.merged(commit.sha)) ? 'merged' : 'in_worktree';
+    // 目录里是干净的，之后也没人提交过：Git 管着的就是改回去了，不归 Git 管的看还在不在
+    return !touching.length && edit.absPath && existsSync(edit.absPath) ? 'artifact_only' : 'superseded';
   }
 }
