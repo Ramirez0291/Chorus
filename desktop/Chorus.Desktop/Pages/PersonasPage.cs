@@ -15,11 +15,11 @@ internal sealed class PersonasPage : PageBase
     private string _selectedSlug = "default";
     private bool _hydrating;
 
-    private readonly InfoBar _banner = new() { IsOpen = false, IsClosable = true, Margin = new Thickness(0, 0, 0, 4) };
+    private readonly InfoBar _banner = Ui.Banner();
 
     protected override bool RefreshOnDataChange => false;
 
-    public PersonasPage()
+    public PersonasPage() : base("Agent 人格与全局规则")
     {
         var openDirBtn = new Button
         {
@@ -35,13 +35,11 @@ internal sealed class PersonasPage : PageBase
         var syncAllBtn = new Button
         {
             Style = Ui.S("AccentButtonStyle"),
-            Content = Ui.H(6, Ui.Icon("\uE895", null, 12), new TextBlock { Text = "立即同步全部", FontSize = 12 }),
-            Padding = new Thickness(12, 5, 12, 5),
+            Content = Ui.H(6, Ui.Icon("\uE895", null, 13), new TextBlock { Text = "立即同步全部" }),
         };
         ToolTipService.SetToolTip(syncAllBtn, "把各 Agent 绑定的人格、全局规则和浅层记忆快照同步进它们的指令文件托管块");
         syncAllBtn.Click += async (_, _) => await RunSyncAsync(removeLegacy: false);
 
-        HeaderLeft.Children.Add(Ui.Strong("Agent 人格与全局规则", wrap: false));
         var connect = new Button { Content = "自动配置 MCP" };
         connect.Click += async (_,_) => await ConnectClients();
         HeaderRight.Children.Add(connect);
@@ -65,7 +63,7 @@ internal sealed class PersonasPage : PageBase
                 ShowBanner(InfoBarSeverity.Informational, "未找到支持的命令行客户端", "可以用下方的「MCP 接入」查看手动配置方法。");
                 return;
             }
-            var body = Ui.V(8, Ui.Caption("选择平时发起协作的客户端。Chorus 会调用它们的命令行工具，在当前用户下注册本地 MCP 服务。所选客户端可调用协作和记忆工具。"));
+            var body = Ui.V(8, Ui.Note("选择平时发起协作的客户端。Chorus 会调用它们的命令行工具，在当前用户下注册本地 MCP 服务。所选客户端可调用协作和记忆工具。"));
             var boxes = clients.Select(v => new CheckBox { Content = Fmt.Vendor(v), Tag = v }).ToList();
             var dialog = new ContentDialog { Title = "连接常用的 Agent", Content = body, XamlRoot = XamlRoot,
                 PrimaryButtonText = "配置所选客户端", IsPrimaryButtonEnabled = false, CloseButtonText = "取消" };
@@ -122,7 +120,6 @@ internal sealed class PersonasPage : PageBase
                     Message = $"可以编辑和预览人格。自动接入和全局指令同步已暂停。",
                     IsOpen = true,
                     IsClosable = false,
-                    Margin = new Thickness(0, 0, 0, 4),
                 });
             }
 
@@ -144,7 +141,7 @@ internal sealed class PersonasPage : PageBase
         UIElement? right = null;
         if (anyLegacy)
         {
-            var cleanBtn = new Button { Content = "清理旧 mem0sys/v0 块并同步", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+            var cleanBtn = Ui.SmallButton("清理旧 mem0sys/v0 块并同步");
             cleanBtn.Click += async (_, _) => await RunSyncAsync(removeLegacy: true);
             right = cleanBtn;
         }
@@ -154,23 +151,26 @@ internal sealed class PersonasPage : PageBase
         var rows = new List<UIElement>();
         foreach (var a in data.Agents)
         {
-            var left = Ui.V(3,
-                Ui.H(8,
+            // 正常的状态写进下面那行小字，只有要处理的才上色块：窗口窄的时候名字不会被挤断
+            var left = Ui.V(4,
+                Ui.Line(8, 1,
                     Ui.VendorDot(a.Agent, 8),
                     Ui.Strong(a.DisplayName, wrap: false),
-                    Ui.Badge(Fmt.SyncState(a.SyncState), Fmt.SyncStateTone(a.SyncState)),
-                    a.Mcp ? Ui.Badge("MCP 已登记", Tone.Success) : Ui.Badge("未登记 MCP", Tone.Neutral),
+                    a.SyncState is "synced" or "mcp_only" ? null : Ui.Badge(Fmt.SyncState(a.SyncState), Fmt.SyncStateTone(a.SyncState)),
+                    a.Mcp ? null : Ui.Badge("未登记 MCP", Tone.Neutral),
                     a.HasLegacyBlocks ? Ui.Badge("发现旧块", Tone.Caution) : null),
-                Ui.Caption(a.TargetPath is not null
-                    ? $"指令文件：{a.TargetPath}"
-                    : "无本地指令文件 · 经 MCP memory_bootstrap 工具加载人格与记忆"));
+                Ui.Note(Ui.Meta(
+                    a.SyncState == "synced" ? "已同步" : null,
+                    a.Mcp ? "MCP 已登记" : null,
+                    a.TargetPath ?? "没有指令文件，经 MCP 的 memory_bootstrap 加载人格与记忆")));
 
             if (a.Warnings.Count > 0 && (data.IsDefaultMemoryHome || a.SyncState != "skipped_non_default"))
             {
-                left.Children.Add(Ui.Caption($"提示：{a.Warnings[0]}"));
+                left.Children.Add(Ui.Note($"提示：{a.Warnings[0]}"));
             }
 
-            var picker = new ComboBox { MinWidth = 172 };
+            // 够放下最长的内置人格名，四个下拉框左边对齐
+            var picker = new ComboBox { MinWidth = 240 };
             foreach (var p in data.Personas)
             {
                 var item = new ComboBoxItem { Content = $"{p.Name} ({p.Slug})", Tag = p.Slug };
@@ -201,14 +201,14 @@ internal sealed class PersonasPage : PageBase
                 await UpdateAgentAsync(a.Agent, enabled: toggle.IsOn);
             };
 
-            var previewBtn = new Button { Content = "预览", Padding = new Thickness(9, 4, 9, 4), FontSize = 12 };
+            var previewBtn = Ui.SmallButton("预览");
             previewBtn.Click += async (_, _) => await ShowPreviewDialogAsync(a);
 
-            var mcpBtn = new Button { Content = "MCP 接入", Padding = new Thickness(9, 4, 9, 4), FontSize = 12 };
+            var mcpBtn = Ui.SmallButton("MCP 接入");
             mcpBtn.Click += async (_, _) => await ShowMcpGuideDialogAsync(a);
 
             var controls = Ui.H(8, picker, previewBtn, mcpBtn, toggle);
-            rows.Add(Ui.Row(Ui.Split(left, controls, 16)));
+            rows.Add(Ui.Row(Ui.Split(left, controls, 24)));
         }
 
         Add(Ui.Group(rows));
@@ -218,16 +218,16 @@ internal sealed class PersonasPage : PageBase
 
     private void RenderPersonaStudio(PersonasOverviewView data)
     {
-        var presetBtn = new Button { Content = "从模板创建…", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+        var presetBtn = Ui.SmallButton("从模板创建…");
         presetBtn.Click += async (_, _) => await ShowPresetsGalleryDialogAsync(data);
 
-        var newBtn = new Button { Content = "+ 新建空白人格", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+        var newBtn = Ui.SmallButton("+ 新建空白人格");
         newBtn.Click += async (_, _) => await ShowNewPersonaDialogAsync();
 
         Add(Ui.SectionHeader("人格库编辑工作室", $"{data.Personas.Count} 个人格文件 · 存放在 personas/*.md", Ui.H(8, presetBtn, newBtn)));
 
         var split = new Grid { ColumnSpacing = 12 };
-        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(236) });
+        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Wide(236)) });
         split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         // 左侧人格列表（默认人格与正在使用的人格置顶，当前选中项立即可见）
@@ -243,15 +243,11 @@ internal sealed class PersonasPage : PageBase
             var dots = Ui.H(4);
             foreach (var ag in p.AssignedAgents) dots.Children.Add(Ui.VendorDot(ag, 6));
 
-            var rowContent = Ui.V(3,
-                Ui.Split(Ui.Strong(p.Name, wrap: false), dots.Children.Count > 0 ? dots : null, 6),
+            var rowContent = Ui.V(4,
+                Ui.Split(Ui.Text(p.Name, null, wrap: false), dots.Children.Count > 0 ? dots : null, 8),
                 Ui.Caption(Ui.Meta(p.Slug, p.AssignedAgents.Count > 0 ? $"{p.AssignedAgents.Count} 个 Agent 使用中" : "未绑定"), wrap: false));
 
-            var btn = new Button { Style = Ui.S("ListRowButtonStyle"), Content = rowContent };
-            if (isSel)
-            {
-                btn.Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SelectedSurfaceBrush"];
-            }
+            var btn = new Button { Style = Ui.S(isSel ? "ListRowSelectedStyle" : "ListRowButtonStyle"), Content = rowContent };
             btn.Click += (_, _) =>
             {
                 _selectedSlug = p.Slug;
@@ -288,12 +284,10 @@ internal sealed class PersonasPage : PageBase
             TextWrapping = TextWrapping.Wrap,
             MinHeight = 200,
             MaxHeight = 360,
-            FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["MonoFont"],
-            FontSize = 12.5,
         };
         ScrollViewer.SetVerticalScrollBarVisibility(bodyBox, ScrollBarVisibility.Auto);
 
-        var topFields = new Grid { ColumnSpacing = 10 };
+        var topFields = new Grid { ColumnSpacing = 12 };
         topFields.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         topFields.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.4, GridUnitType.Star) });
         topFields.Children.Add(nameBox);
@@ -301,18 +295,14 @@ internal sealed class PersonasPage : PageBase
         topFields.Children.Add(descBox);
 
         // 一键应用到某个 Agent 的快捷芯片
-        var quickBindRow = Ui.H(6, Ui.Caption("快捷绑定到：", wrap: false));
+        var chips = Ui.H(8);
         foreach (var a in data.Agents)
         {
             var already = a.Persona == p.Slug;
-            var chip = new Button
-            {
-                Content = Ui.H(5, Ui.VendorDot(a.Agent, 6), new TextBlock { Text = already ? $"{a.DisplayName} ✓" : a.DisplayName, FontSize = 11 }),
-                Padding = new Thickness(8, 3, 8, 3),
-                IsEnabled = !already,
-            };
+            var chip = Ui.SmallButton(Ui.H(5, Ui.VendorDot(a.Agent, 6), new TextBlock { Text = already ? $"{a.DisplayName} ✓" : a.DisplayName }));
+            chip.IsEnabled = !already;
             chip.Click += async (_, _) => await UpdateAgentAsync(a.Agent, persona: p.Slug);
-            quickBindRow.Children.Add(chip);
+            chips.Children.Add(chip);
         }
 
         var saveBtn = new Button { Content = "保存人格", Style = Ui.S("AccentButtonStyle") };
@@ -347,18 +337,18 @@ internal sealed class PersonasPage : PageBase
         delBtn.Click += async (_, _) => await ConfirmDeletePersonaAsync(p);
 
         var footer = Ui.Split(
-            Ui.Caption($"标识：{p.Slug} · {p.FilePath}", wrap: false),
+            Ui.Caption(Ui.Meta($"标识：{p.Slug}", p.FilePath), wrap: false),
             Ui.H(8, dupBtn, delBtn, saveBtn),
             12);
 
-        return Ui.Card(Ui.V(10, topFields, bodyBox, quickBindRow, footer), new Thickness(16, 14, 16, 14));
+        return Ui.Card(Ui.V(16, topFields, bodyBox, Ui.V(8, Ui.Caption("快捷绑定到"), chips), footer), new Thickness(16, 16, 16, 16));
     }
 
     // ==================== 3. 全局用户规则（rules/） ====================
 
     private void RenderRulesSection(PersonasOverviewView data)
     {
-        var addRuleBtn = new Button { Content = "+ 新建全局规则", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+        var addRuleBtn = Ui.SmallButton("+ 新建全局规则");
         addRuleBtn.Click += async (_, _) => await ShowRuleEditorDialogAsync(null);
 
         Add(Ui.SectionHeader("全局用户规则（rules/）", "对所有 Agent 统一生效的硬性习惯与规范，原样放在数据边界外", addRuleBtn));
@@ -372,10 +362,10 @@ internal sealed class PersonasPage : PageBase
         var rows = new List<UIElement>();
         foreach (var r in data.Rules)
         {
-            var edit = new Button { Content = "编辑", Padding = new Thickness(9, 4, 9, 4), FontSize = 12 };
+            var edit = Ui.SmallButton("编辑");
             edit.Click += async (_, _) => await ShowRuleEditorDialogAsync(r);
 
-            var del = new Button { Content = "删除", Padding = new Thickness(9, 4, 9, 4), FontSize = 12 };
+            var del = Ui.SmallButton("删除");
             del.Click += async (_, _) =>
             {
                 try
@@ -389,11 +379,11 @@ internal sealed class PersonasPage : PageBase
             };
 
             rows.Add(Ui.Row(Ui.Split(
-                Ui.V(3,
-                    Ui.H(8, Ui.Strong(r.Title, wrap: false), Ui.Badge($"{r.Slug}.md", Tone.Neutral)),
-                    Ui.Text(Fmt.FirstLine(r.Body, 160), "CaptionSecondary", maxLines: 2)),
-                Ui.H(6, edit, del),
-                12)));
+                Ui.V(4,
+                    Ui.Line(8, 0, Ui.Text(r.Title, null, wrap: false), Ui.Badge($"{r.Slug}.md", Tone.Neutral)),
+                    Ui.Note(Fmt.FirstLine(r.Body, 160), maxLines: 2)),
+                Ui.H(8, edit, del),
+                24)));
         }
         Add(Ui.Group(rows));
     }
@@ -443,19 +433,13 @@ internal sealed class PersonasPage : PageBase
         if (window is null) return;
 
         var list = Ui.V(8);
-        list.MinWidth = 500;
+        list.MinWidth = 480;
         ContentDialog? dialog = null;
 
         foreach (var preset in data.Presets)
         {
             var exists = data.Personas.Any(p => p.Slug == preset.Slug);
-            var useBtn = new Button
-            {
-                Content = exists ? "覆盖更新" : "一键创建",
-                Style = exists ? null : Ui.S("AccentButtonStyle"),
-                Padding = new Thickness(10, 4, 10, 4),
-                FontSize = 12,
-            };
+            var useBtn = Ui.SmallButton(exists ? "覆盖更新" : "一键创建", accent: !exists);
             useBtn.Click += async (_, _) =>
             {
                 dialog?.Hide();
@@ -471,11 +455,11 @@ internal sealed class PersonasPage : PageBase
             };
 
             list.Children.Add(Ui.Card(Ui.Split(
-                Ui.V(3,
-                    Ui.H(8, Ui.Strong(preset.Name, wrap: false), Ui.Badge(preset.RoleTag, Tone.Accent), Ui.Caption(preset.Slug, wrap: false)),
-                    Ui.Text(preset.Description, "CaptionSecondary"),
-                    Ui.Caption(preset.RecommendedFor)),
-                useBtn, 12), new Thickness(14, 10, 14, 10)));
+                Ui.V(4,
+                    Ui.Line(8, 0, Ui.Strong(preset.Name, wrap: false), Ui.Badge(preset.RoleTag, Tone.Accent), Ui.Caption(preset.Slug, wrap: false)),
+                    Ui.Note(preset.Description),
+                    Ui.Note(preset.RecommendedFor)),
+                useBtn, 16), new Thickness(14, 12, 14, 12)));
         }
 
         dialog = new ContentDialog
@@ -578,7 +562,7 @@ internal sealed class PersonasPage : PageBase
         var dialog = new ContentDialog
         {
             Title = $"删除人格「{p.Name}」？",
-            Content = Ui.Text($"将删除 personas/{p.Slug}.md。当前使用它的 Agent 会自动切回 default 默认人格。"),
+            Content = Ui.Prose($"将删除 personas/{p.Slug}.md。当前使用它的 Agent 会自动切回 default 默认人格。"),
             PrimaryButtonText = "删除",
             CloseButtonText = "取消",
             XamlRoot = window.Content.XamlRoot,
@@ -602,9 +586,9 @@ internal sealed class PersonasPage : PageBase
         var window = App.Instance.Window;
         if (window is null) return;
         var content = Ui.V(8,
-            Ui.Caption(a.TargetPath is not null ? $"将写入：{a.TargetPath} 的 <!-- BEGIN chorus-memory --> 托管块" : "经 MCP memory_bootstrap 返回给该客户端"),
+            Ui.Note(a.TargetPath is not null ? $"将写入：{a.TargetPath} 的 <!-- BEGIN chorus-memory --> 托管块" : "经 MCP memory_bootstrap 返回给该客户端"),
             Ui.Code(a.ManagedBlockPreview));
-        content.MinWidth = 540;
+        content.MinWidth = 480;
         var dialog = new ContentDialog
         {
             Title = $"{a.DisplayName} 托管块预览",
@@ -632,20 +616,22 @@ internal sealed class PersonasPage : PageBase
             IsChecked = a.Mcp,
         };
 
-        var panel = Ui.V(10,
-            Ui.Strong(g.Title),
-            Ui.Split(Ui.Caption(g.Note), Ui.CopyButton(g.Snippet, "复制配置"), 10),
-            Ui.Code(g.Snippet));
+        var panel = Ui.V(24, Ui.V(8,
+            Ui.Split(Ui.Strong(g.Title), Ui.CopyButton(g.Snippet, "复制配置")),
+            Ui.Note(g.Note),
+            Ui.Code(g.Snippet)));
 
         if (!string.IsNullOrEmpty(g.BootstrapPrompt))
         {
-            panel.Children.Add(Ui.Split(Ui.Strong("首次引导词（粘贴到个人偏好）"), Ui.CopyButton(g.BootstrapPrompt!, "复制引导词"), 10));
-            panel.Children.Add(Ui.Code(g.BootstrapPrompt!));
+            panel.Children.Add(Ui.V(8,
+                Ui.Split(Ui.Strong("首次引导词（粘贴到个人偏好）"), Ui.CopyButton(g.BootstrapPrompt!, "复制引导词")),
+                Ui.Code(g.BootstrapPrompt!)));
         }
 
-        panel.Children.Add(Ui.Caption("连接后打开新对话，试着问“请列出 Chorus 最近的协作计划”。能返回列表或空列表即表示已连接。"));
-        panel.Children.Add(mcpCheck);
-        panel.MinWidth = 540;
+        panel.Children.Add(Ui.V(8,
+            Ui.Note("连接后打开新对话，试着问“请列出 Chorus 最近的协作计划”。能返回列表或空列表即表示已连接。"),
+            mcpCheck));
+        panel.MinWidth = 480;
 
         var dialog = new ContentDialog
         {

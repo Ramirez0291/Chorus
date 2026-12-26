@@ -11,18 +11,20 @@ namespace Chorus.Desktop.Pages;
 // 标签页（概览、任务、历史、设置）不显示大标题：标签本身就说明了在哪；点进去的详情页才有标题和返回键。
 internal abstract class PageBase : UserControl
 {
-    protected readonly StackPanel Body = new() { Spacing = 6 };
+    protected readonly StackPanel Body = new() { Spacing = 8 };
     protected readonly StackPanel HeaderLeft = new() { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
     protected readonly StackPanel HeaderRight = new() { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
     protected readonly Dictionary<string, bool> Expanded = new();
     /// <summary>每秒调用一次（倒计时、运行时长）；每次重画时清空</summary>
     protected readonly List<Action> Tickers = new();
 
-    private const double MaxContentWidth = 1100;
+    // 所有标签页同一个宽度：来回切换时左边界不动
+    private const double MaxContentWidth = 1000;
 
     private readonly Button _back = new() { Style = Ui.S("ToolButtonStyle"), Content = new FontIcon { Glyph = "", FontSize = 14 }, Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _title = new() { Style = Ui.S("SubtitleTextBlockStyle"), TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _subtitle = new() { Style = Ui.S("CaptionSecondary"), TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, Visibility = Visibility.Collapsed };
+    private readonly StackPanel _titles;
     private readonly Grid _header;
     private readonly Border _headerHost;
     private readonly Grid _inner;
@@ -47,13 +49,13 @@ internal abstract class PageBase : UserControl
         _back.Click += (_, _) => Nav.Back();
         ToolTipService.SetToolTip(_back, "返回");
 
-        var titles = Ui.V(0, _title, _subtitle);
-        titles.VerticalAlignment = VerticalAlignment.Center;
-        var left = Ui.H(10, _back, titles, HeaderLeft);
+        _titles = Ui.V(2, _title, _subtitle);
+        _titles.VerticalAlignment = VerticalAlignment.Center;
+        var left = Ui.H(10, _back, _titles, HeaderLeft);
         _header = Ui.Split(left, HeaderRight, 16);
         _headerHost = new Border
         {
-            Padding = new Thickness(20, 8, 20, 6),
+            Padding = new Thickness(20, 10, 20, 12),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Child = _header,
         };
@@ -142,9 +144,13 @@ internal abstract class PageBase : UserControl
     // 页头里什么都没有（概览页）就整行收起，内容顶上去
     protected void UpdateHeaderVisibility()
     {
+        // 没有标题的标签页：标题那一格也收起来，不然它前后的间距会把标签推得比正文靠右
+        _titles.Visibility = _title.Visibility == Visibility.Collapsed && _subtitle.Visibility == Visibility.Collapsed ? Visibility.Collapsed : Visibility.Visible;
         var empty = _back.Visibility == Visibility.Collapsed && _title.Visibility == Visibility.Collapsed && _subtitle.Visibility == Visibility.Collapsed
                     && HeaderLeft.Children.Count == 0 && HeaderRight.Children.Count == 0;
         _headerHost.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        // 没有页头的页面（设置）：第一行别贴着标题栏
+        _inner.Padding = new Thickness(20, empty ? 14 : 2, 20, 28);
     }
 
     /// <summary>导航到这一页或窗口重新显示时</summary>
@@ -213,7 +219,11 @@ internal abstract class PageBase : UserControl
 
     protected void Add(UIElement? e)
     {
-        if (e is not null) Body.Children.Add(e);
+        if (e is null) return;
+        // 页面的第一段上面没有别的内容，不用留分组的空
+        if (e is FrameworkElement { Margin.Top: > 0 } fe && Body.Children.All(c => c.Visibility == Visibility.Collapsed))
+            fe.Margin = new Thickness(fe.Margin.Left, 0, fe.Margin.Right, fe.Margin.Bottom);
+        Body.Children.Add(e);
     }
 
     private void ShowError(Exception ex)

@@ -24,20 +24,12 @@ internal sealed class UsagePage : PageBase
     public UsagePage()
     {
         // 分段器明确区分「本机原生」vs「Chorus 派遣」（PUNK #4）
-        var modeBar = new SelectorBar();
-        foreach (var (label, tag) in new[] { ("本机原生", "native"), ("Chorus 派遣", "dispatch") })
+        var modeBar = Ui.Tabs([("本机原生", "native"), ("Chorus 派遣", "dispatch")], _mode, picked =>
         {
-            var item = new SelectorBarItem { Text = label, Tag = tag };
-            modeBar.Items.Add(item);
-            if (tag == _mode) modeBar.SelectedItem = item;
-        }
-        modeBar.SelectionChanged += (s, e) =>
-        {
-            if (s.SelectedItem is not SelectorBarItem it) return;
-            _mode = (string)it.Tag;
+            _mode = picked;
             SyncFilterVisibility();
             _ = Refresh(force: true);
-        };
+        });
 
         _rangePicker = Picker("统计时段", [("24 小时", "1"), ("7 天", "7"), ("30 天", "30"), ("90 天", "90")], "1");
         _rangePicker.SelectionChanged += (_, _) =>
@@ -114,7 +106,7 @@ internal sealed class UsagePage : PageBase
             : latest is null
                 ? "这个时段暂未读取到本机原生会话用量"
                 : $"本机原生工具会话（不含重复加总）· 最近记录 {LocalTime(latest.At):MM-dd HH:mm:ss}";
-        var refreshQuotas = new HyperlinkButton { Content = "刷新三端额度", Padding = new Thickness(4, 0, 4, 0) };
+        var refreshQuotas = Ui.SmallLink("刷新三端额度");
         refreshQuotas.Click += async (_, _) =>
         {
             await Svc.Call<ProviderQuotasView>("providerQuotas", new { force = true });
@@ -143,7 +135,7 @@ internal sealed class UsagePage : PageBase
         // 3. 分色堆叠 + 纵轴刻度的 Token 趋势图（PUNK #5）
         if (total.Requests > 0 && usage.Daily.Count > 0)
         {
-            var legend = Ui.H(10,
+            var legend = Ui.H(12,
                 Ui.H(4, Ui.VendorDot("codex", 7), Ui.Caption("Codex", wrap: false)),
                 Ui.H(4, Ui.VendorDot("claude", 7), Ui.Caption("Claude", wrap: false)),
                 Ui.H(4, Ui.VendorDot("agy", 7), Ui.Caption("Antigravity", wrap: false)));
@@ -157,30 +149,14 @@ internal sealed class UsagePage : PageBase
             Add(Ui.SectionHeader("模型与 effort", usage.Models.Count > 12 ? "按 Token 取前 12 项" : $"{usage.Models.Count} 项"));
             Add(Ui.Group(usage.Models.Take(12).Select(m =>
             {
-                var titleLeft = new Grid { ColumnSpacing = 8 };
-                titleLeft.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                titleLeft.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                var pill = Ui.VendorPill(m.Vendor, Fmt.VendorShort(m.Vendor));
-                var modelLine = new TextBlock
-                {
-                    TextWrapping = TextWrapping.NoWrap,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = VerticalAlignment.Center,
-                };
-                modelLine.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = m.Model ?? "模型未上报", FontWeight = FontWeights.SemiBold });
-                modelLine.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
-                {
-                    Text = $"  {m.Effort ?? "默认 effort"}",
-                    FontSize = 12,
-                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-                });
-                titleLeft.Children.Add(pill);
-                Grid.SetColumn(modelLine, 1);
-                titleLeft.Children.Add(modelLine);
-                return Ui.Row(Ui.V(5,
+                var name = Ui.Line(8, 1,
+                    Ui.VendorPill(m.Vendor, Fmt.VendorShort(m.Vendor)),
+                    Ui.Text(m.Model ?? "模型未上报", null, wrap: false),
+                    Ui.Caption(m.Effort ?? "默认 effort", wrap: false));
+                return Ui.Row(Ui.V(8,
                     Ui.Split(
-                        titleLeft,
-                        Ui.Caption($"{Fmt.Tokens(m.Tokens)} token · {m.Requests:N0} 条 · 均 {Fmt.Tokens(m.Tokens / Math.Max(1, m.Requests))}/条", wrap: false)),
+                        name,
+                        Ui.Num(Ui.Caption($"{Fmt.Tokens(m.Tokens)} token · {m.Requests:N0} 条 · 均 {Fmt.Tokens(m.Tokens / Math.Max(1, m.Requests))}/条", wrap: false))),
                     VendorFractionBar(m.Tokens / (double)Math.Max(1, total.Tokens), m.Vendor, 5)));
             })));
         }
@@ -190,13 +166,21 @@ internal sealed class UsagePage : PageBase
         {
             Add(Ui.SectionHeader("最近调用", $"最新 {usage.Recent.Count} 条"));
             Add(Ui.Group(usage.Recent.Select(e => Ui.Row(Ui.Split(
-                Ui.V(2,
-                    Ui.H(8, Ui.VendorPill(e.Vendor, Fmt.VendorShort(e.Vendor)), Ui.Strong(e.Model ?? AgentLabel(e.Vendor), wrap: false)),
-                    Ui.Caption(Ui.Meta(LocalTime(e.At).ToString("MM-dd HH:mm:ss"), e.Effort, e.Workspace, SessionLabel(e.Session)))),
-                Ui.V(2,
-                    Ui.Caption($"输入 {Fmt.Tokens(e.InputTokens)} · 输出 {Fmt.Tokens(e.OutputTokens)}", wrap: false),
-                    Ui.Caption($"缓存读取 {Fmt.Tokens(e.CachedInputTokens)}", wrap: false)))))));
+                Ui.V(4,
+                    Ui.Line(8, 1, Ui.VendorPill(e.Vendor, Fmt.VendorShort(e.Vendor)), Ui.Text(e.Model ?? AgentLabel(e.Vendor), null, wrap: false)),
+                    Ui.Num(Ui.Caption(Ui.Meta(LocalTime(e.At).ToString("MM-dd HH:mm:ss"), e.Effort, e.Workspace, SessionLabel(e.Session))))),
+                Ui.V(4,
+                    RightCaption($"输入 {Fmt.Tokens(e.InputTokens)} · 输出 {Fmt.Tokens(e.OutputTokens)}"),
+                    RightCaption($"缓存读取 {Fmt.Tokens(e.CachedInputTokens)}")), 24)))));
         }
+    }
+
+    /// <summary>行尾的数字：靠右对齐，上下两行的个位数在一条线上</summary>
+    private static TextBlock RightCaption(string text)
+    {
+        var t = Ui.Num(Ui.Caption(text, wrap: false));
+        t.HorizontalAlignment = HorizontalAlignment.Right;
+        return t;
     }
 
     private async Task LoadDispatchUsage()
@@ -236,8 +220,8 @@ internal sealed class UsagePage : PageBase
                     var tokens = b.InputTokens + b.OutputTokens;
                     var line = Ui.Split(
                         Ui.H(8, Ui.VendorPill(vendor), Ui.Caption($"{b.Dispatches} 次 · 成功 {b.Succeeded} · 失败 {b.Failed}", wrap: false)),
-                        Ui.Caption(Ui.Meta($"{Fmt.Tokens(tokens)} tokens", b.CostUsd is null ? null : Fmt.Cost(b.CostUsd), Fmt.Duration(b.DurationMs)), wrap: false));
-                    return Ui.Row(Ui.V(6, line, VendorFractionBar(tokens / (double)totalTokens, vendor, 6)));
+                        Ui.Num(Ui.Caption(Ui.Meta($"{Fmt.Tokens(tokens)} tokens", b.CostUsd is null ? null : Fmt.Cost(b.CostUsd), Fmt.Duration(b.DurationMs)), wrap: false)));
+                    return Ui.Row(Ui.V(8, line, VendorFractionBar(tokens / (double)totalTokens, vendor, 5)));
                 });
             Add(Ui.Group(rows));
         }
@@ -252,13 +236,13 @@ internal sealed class UsagePage : PageBase
                 var tokens = day.ByVendor.Values.Sum(b => b.InputTokens + b.OutputTokens);
                 var count = day.ByVendor.Values.Sum(b => b.Dispatches);
                 var g = new Grid { ColumnSpacing = 12 };
-                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Wide(44)) });
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
-                var date = Ui.Caption(day.Date[5..], wrap: false);
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Wide(120)) });
+                var date = Ui.Num(Ui.Caption(day.Date[5..], wrap: false));
                 var bar = Ui.Bar(tokens / (double)max, Tone.Accent, 7);
                 bar.VerticalAlignment = VerticalAlignment.Center;
-                var label = Ui.Caption(count == 0 ? "—" : $"{count} 次 · {Fmt.Tokens(tokens)}", wrap: false);
+                var label = RightCaption(count == 0 ? "—" : $"{count} 次 · {Fmt.Tokens(tokens)}");
                 Grid.SetColumn(bar, 1);
                 Grid.SetColumn(label, 2);
                 g.Children.Add(date);
@@ -300,21 +284,10 @@ internal sealed class UsagePage : PageBase
 
         var headLeft = Ui.H(6, Ui.VendorDot(p.Vendor, 8), Ui.Strong(Fmt.Vendor(p.Vendor), wrap: false));
         var headRight = topWindow is not null
-            ? new TextBlock
-            {
-                Text = $"{topWindow.UsedPercent:0.#}%",
-                FontSize = 14,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = topWindow.UsedPercent >= 85
-                    ? (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["QuotaCritBrush"]
-                    : topWindow.UsedPercent >= 65
-                        ? (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["QuotaWarnBrush"]
-                        : (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorPrimaryBrush"],
-                VerticalAlignment = VerticalAlignment.Center,
-            }
+            ? Ui.Num(Ui.Text($"{topWindow.UsedPercent:0.#}%", topWindow.UsedPercent >= 85 ? "StrongCritical" : topWindow.UsedPercent >= 65 ? "StrongWarn" : "BodyStrongTextBlockStyle", wrap: false))
             : Ui.Caption(p.Status == "loading" ? "读取中…" : "无读数", wrap: false);
 
-        var body = Ui.V(compact ? 5 : 7, Ui.Split(headLeft, headRight));
+        var body = Ui.V(8, Ui.Split(headLeft, headRight));
 
         if (topWindow is not null)
         {
@@ -323,51 +296,55 @@ internal sealed class UsagePage : PageBase
             var primaryMeta = Ui.Meta(
                 QuotaWindowShort(topWindow),
                 string.IsNullOrEmpty(reset) ? null : $"{reset} 重置");
-            body.Children.Add(Ui.Caption(primaryMeta, wrap: false));
-
+            var lines = Ui.V(4, Ui.Num(Ui.Caption(primaryMeta, wrap: false)));
             if (secondWindow is not null)
             {
                 var r2 = Fmt.ResetShort(secondWindow.ResetsAt);
-                var sub = $"{QuotaWindowShort(secondWindow)} {secondWindow.UsedPercent:0.#}%" + (string.IsNullOrEmpty(r2) ? "" : $" · {r2}");
-                body.Children.Add(Ui.Text(sub, "CaptionTertiary", wrap: false));
+                lines.Children.Add(Ui.Num(Ui.Caption(Ui.Meta(QuotaWindowShort(secondWindow), $"{secondWindow.UsedPercent:0.#}%", r2 == "" ? null : $"{r2} 重置"), wrap: false)));
             }
+            body.Children.Add(lines);
         }
         else
         {
             body.Children.Add(Ui.QuotaBar(0, p.Vendor, 6));
-            body.Children.Add(Ui.Caption(p.Note ?? (p.Status == "loading" ? "正在探测本机额度…" : "暂无可用额度读数")));
+            body.Children.Add(Ui.Note(p.Note ?? (p.Status == "loading" ? "正在探测本机额度…" : "暂无可用额度读数")));
         }
 
         var tooltip = topWindow is null
             ? $"{Fmt.Vendor(p.Vendor)}：{p.Note ?? p.Status}"
             : string.Join("\n", p.Windows.Select(w => $"{w.Label}（{QuotaDuration(w.Minutes)}）：已用 {w.UsedPercent:0.#}%" + (string.IsNullOrEmpty(w.ResetsAt) ? "" : $" · {Fmt.Clock(w.ResetsAt)} 重置")));
-        var card = Ui.Card(body, new Thickness(12, 9, 12, 9));
+        var card = Ui.Card(body, new Thickness(14, 12, 14, 12));
         ToolTipService.SetToolTip(card, tooltip);
         return card;
     }
 
     private static FrameworkElement StackedTrend(IReadOnlyList<NativeUsagePeriod> periods)
     {
-        const double chartHeight = 76;
+        var chartHeight = Ui.Wide(76);
+        var axisWidth = Ui.Wide(46);
         var maximum = Math.Max(1L, periods.Max(p => p.Tokens));
 
         // 左侧纵轴刻度（极值 / 中值 / 0）+ 右侧堆叠柱状图（PUNK #5）
         var outer = new Grid { ColumnSpacing = 8 };
-        outer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
+        outer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(axisWidth) });
         outer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
+        // 刻度的字对准各自那条基准线（顶 / 中 / 底）：上下两个各往外让半行
+        var half = Ui.Wide(8);
         var yAxis = new Grid { Height = chartHeight };
-        yAxis.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        yAxis.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        yAxis.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var yMax = new TextBlock { Text = Fmt.Tokens(maximum), Style = Ui.S("CaptionTertiary"), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
-        var yMid = new TextBlock { Text = Fmt.Tokens(maximum / 2), Style = Ui.S("CaptionTertiary"), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        var yZero = new TextBlock { Text = "0", Style = Ui.S("CaptionTertiary"), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom };
-        Grid.SetRow(yMid, 1);
-        Grid.SetRow(yZero, 2);
-        yAxis.Children.Add(yMax);
-        yAxis.Children.Add(yMid);
-        yAxis.Children.Add(yZero);
+        foreach (var (value, at, margin) in new[]
+        {
+            (maximum, VerticalAlignment.Top, new Thickness(0, -half, 0, 0)),
+            (maximum / 2, VerticalAlignment.Center, new Thickness(0)),
+            (0L, VerticalAlignment.Bottom, new Thickness(0, 0, 0, -half)),
+        })
+        {
+            var tick = Ui.Num(Ui.Caption(Fmt.Tokens(value), wrap: false));
+            tick.HorizontalAlignment = HorizontalAlignment.Right;
+            tick.VerticalAlignment = at;
+            tick.Margin = margin;
+            yAxis.Children.Add(tick);
+        }
         outer.Children.Add(yAxis);
 
         var plot = new Grid { Height = chartHeight };
@@ -448,7 +425,7 @@ internal sealed class UsagePage : PageBase
         outer.Children.Add(plot);
 
         var midIdx = periods.Count / 2;
-        var xAxis = new Grid { Margin = new Thickness(54, 0, 0, 0) };
+        var xAxis = new Grid { Margin = new Thickness(axisWidth + 8, 0, 0, 0) };
         xAxis.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         xAxis.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         xAxis.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -502,21 +479,24 @@ internal sealed class UsagePage : PageBase
     private static string? SessionLabel(string session) => string.IsNullOrEmpty(session) ? null : $"会话 {session[..Math.Min(session.Length, 8)]}";
 
     internal static string QuotaDuration(int min) =>
-        min <= 0 ? "窗口" : min >= 1440 ? $"{min / 1440.0:0.#} 天" : min >= 60 ? $"{min / 60.0:0.#} 小时" : $"{min} 分钟";
+        min <= 0 ? "窗口" : min >= 1440 ? $"{min / 1440.0:0.#}\u00A0天" : min >= 60 ? $"{min / 60.0:0.#}\u00A0小时" : $"{min}\u00A0分钟";
 
     internal static string QuotaWindowShort(QuotaWindow w)
     {
         var dur = w.Minutes > 0 ? QuotaDuration(w.Minutes) : "";
         var lbl = w.Label switch
         {
-            "Five-hour limit" => "5 小时窗口",
+            "Five-hour limit" => "5\u00A0小时窗口",
             "Weekly limit" => "每周窗口",
             "Sonnet weekly limit" => "Sonnet 每周",
             "Opus weekly limit" => "Opus 每周",
             "Fable weekly limit" => "Fable 每周",
-            _ => w.Label,
+            // Codex 的窗口没有自己的名字，只有时长
+            "Codex" when dur != "" => $"{dur}窗口",
+            // “Gemini Models”只留“Gemini”，窄窗口里后面的重置时间才放得下；全名在悬停提示里
+            _ => w.Label.EndsWith(" models", StringComparison.OrdinalIgnoreCase) ? w.Label[..^7] : w.Label,
         };
         if (string.IsNullOrEmpty(dur) || lbl.Contains(dur, StringComparison.Ordinal)) return lbl;
-        return $"{lbl} · {dur}";
+        return Ui.Meta(lbl, dur);
     }
 }

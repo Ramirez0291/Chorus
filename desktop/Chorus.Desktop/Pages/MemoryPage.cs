@@ -22,11 +22,11 @@ internal sealed class MemoryPage : PageBase
     private MemoryOverviewView? _data;
     private MemoryTidyView? _tidy;
 
-    private readonly InfoBar _banner = new() { IsOpen = false, IsClosable = true, Margin = new Thickness(0, 0, 0, 4) };
-    private readonly StackPanel _subTabBar = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
+    private readonly InfoBar _banner = Ui.Banner();
+    private readonly SelectorBar _tabs;
     private readonly TextBox _searchBox = new()
     {
-        PlaceholderText = "全文检索记忆（支持中日英双字词，如 楽天 / 采购 / pricing）…",
+        PlaceholderText = "全文检索，中日英都可以…",
         MinWidth = 240,
         HorizontalAlignment = HorizontalAlignment.Stretch,
     };
@@ -60,8 +60,7 @@ internal sealed class MemoryPage : PageBase
         var addBtn = new Button
         {
             Style = Ui.S("AccentButtonStyle"),
-            Content = Ui.H(6, Ui.Icon("\uE710", null, 12), new TextBlock { Text = "新建记忆", FontSize = 12 }),
-            Padding = new Thickness(12, 5, 12, 5),
+            Content = Ui.H(6, Ui.Icon("\uE710", null, 13), new TextBlock { Text = "新建记忆" }),
         };
         addBtn.Click += async (_, _) => await OpenMemoryEditorDialogAsync(null);
 
@@ -76,41 +75,32 @@ internal sealed class MemoryPage : PageBase
             if (!string.IsNullOrEmpty(_data?.MemoryDir)) Terminal.OpenFolder(_data.MemoryDir);
         };
 
-        HeaderLeft.Children.Add(_subTabBar);
+        _tabs = Ui.Tabs([("全部记忆", "all"), ("今天", "today"), ("整理建议", "tidy"), ("浅层快照", "shallow"), ("统计与导入", "stats")], _subTab, picked =>
+        {
+            if (_subTab == picked) return;
+            _subTab = picked;
+            _ = Refresh(force: true);
+        });
+        HeaderLeft.Children.Add(_tabs);
         HeaderRight.Children.Add(openDirBtn);
         HeaderRight.Children.Add(addBtn);
         UpdateHeaderVisibility();
     }
 
-    private void RebuildSubTabs()
+    /// <summary>标签上的条数跟着数据变</summary>
+    private void UpdateTabCounts()
     {
-        _subTabBar.Children.Clear();
         var todayN = _data?.Stats.TodayCount ?? 0;
-        var totalN = _data?.Stats.Total ?? 0;
         var tidyN = _tidy?.Pairs.Count ?? 0;
-        var tabs = new[]
+        foreach (var item in _tabs.Items)
         {
-            ("all", $"全部记忆 ({totalN})"),
-            ("today", todayN > 0 ? $"今天 (+{todayN})" : "今天"),
-            ("tidy", tidyN > 0 ? $"整理建议 ({tidyN})" : "整理建议"),
-            ("shallow", "浅层快照"),
-            ("stats", "统计与导入"),
-        };
-        foreach (var (key, label) in tabs)
-        {
-            var b = new Button
+            item.Text = (string)item.Tag switch
             {
-                Content = label,
-                Style = Ui.S(_subTab == key ? "TabButtonSelectedStyle" : "TabButtonStyle"),
-                Padding = new Thickness(10, 5, 10, 5),
+                "all" => $"全部记忆 {_data?.Stats.Total ?? 0}",
+                "today" => todayN > 0 ? $"今天 +{todayN}" : "今天",
+                "tidy" => tidyN > 0 ? $"整理建议 {tidyN}" : "整理建议",
+                _ => item.Text,
             };
-            b.Click += (_, _) =>
-            {
-                if (_subTab == key) return;
-                _subTab = key;
-                _ = Refresh(force: true);
-            };
-            _subTabBar.Children.Add(b);
         }
     }
 
@@ -143,7 +133,7 @@ internal sealed class MemoryPage : PageBase
             _selectedId = visibleItems.FirstOrDefault()?.Id;
         }
 
-        RebuildSubTabs();
+        UpdateTabCounts();
         if (_searchBox.Parent is Panel sp) sp.Children.Remove(_searchBox);
         if (_banner.Parent is Panel bp) bp.Children.Remove(_banner);
         Begin();
@@ -206,7 +196,7 @@ internal sealed class MemoryPage : PageBase
         projChoices.AddRange(data.Projects.Select(p => (p, p)));
         var projBox = MakeFilterCombo(projChoices, _project, v => { _project = v; _ = Refresh(force: true); });
 
-        var filters = new Grid { ColumnSpacing = 8, RowSpacing = 8, Margin = new Thickness(0, 6, 0, 2) };
+        var filters = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 8, 0, 0) };
         filters.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         filters.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         filters.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -232,7 +222,7 @@ internal sealed class MemoryPage : PageBase
         }
 
         // 左列表 + 右详情双栏布局
-        var split = new Grid { ColumnSpacing = 12, Margin = new Thickness(0, 4, 0, 0) };
+        var split = new Grid { ColumnSpacing = 12 };
         split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
         split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
@@ -257,34 +247,22 @@ internal sealed class MemoryPage : PageBase
 
     private FrameworkElement MemoryListRow(MemoryItemView m, bool selected)
     {
-        var badges = Ui.H(6,
-            Ui.Badge(Fmt.MemoryZone(m.Zone), m.Zone == "private" ? Tone.Caution : Tone.Accent),
-            Ui.Badge(Fmt.MemoryType(m.Type), Tone.Neutral),
+        // 摘要放最前面；常规信息写成一行小字，只有不寻常的（私人区、有争议、已失效）才上色块
+        var facts = Ui.Line(8, 2,
+            m.Zone == "private" ? Ui.Badge(Fmt.MemoryZone(m.Zone), Tone.Caution) : null,
             m.Status != "active" ? Ui.Badge(Fmt.MemoryStatus(m.Status), Fmt.MemoryStatusTone(m.Status)) : null,
-            !string.IsNullOrEmpty(m.Project) ? Ui.Caption($"#{m.Project}", wrap: false) : null);
-
-        var trustTone = m.TrustScore >= 95 ? Tone.Success : m.TrustScore >= 70 ? Tone.Accent : Tone.Neutral;
-        var rightTop = Ui.H(6, Ui.Badge($"信任 {m.TrustScore}", trustTone));
-
-        var meta = Ui.Caption(Ui.Meta(
-            Fmt.EvidenceLevel(m.EvidenceLevel),
-            $"来源 {Fmt.Vendor(m.SourceAgent)}",
-            Fmt.Relative(m.CreatedAt)), wrap: false);
-
-        var inner = Ui.V(5,
-            Ui.Split(badges, rightTop, 8),
-            Ui.Text(m.Summary, "BodyStrongTextBlockStyle", wrap: true, maxLines: 2),
-            meta);
+            Ui.Caption(Ui.Meta(
+                Fmt.MemoryType(m.Type),
+                string.IsNullOrEmpty(m.Project) ? null : $"#{m.Project}",
+                Fmt.EvidenceLevel(m.EvidenceLevel),
+                $"来源 {Fmt.Vendor(m.SourceAgent)}",
+                Fmt.Relative(m.CreatedAt)), wrap: false));
 
         var btn = new Button
         {
-            Style = Ui.S("ListRowButtonStyle"),
-            Content = inner,
+            Style = Ui.S(selected ? "ListRowSelectedStyle" : "ListRowButtonStyle"),
+            Content = Ui.V(4, Ui.Prose(m.Summary, maxLines: 2), Ui.Split(facts, Ui.Num(Ui.Caption($"信任 {m.TrustScore}", wrap: false)))),
         };
-        if (selected)
-        {
-            btn.Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SelectedSurfaceBrush"];
-        }
         btn.Click += (_, _) =>
         {
             _selectedId = m.Id;
@@ -295,71 +273,63 @@ internal sealed class MemoryPage : PageBase
 
     private FrameworkElement RenderMemoryDetailCard(MemoryItemView m)
     {
-        var body = Ui.V(10);
+        var body = Ui.V(12);
 
         // 标题与徽标
-        var tagsBar = Ui.H(6,
+        var tagsBar = Ui.H(8,
             Ui.Badge(Fmt.MemoryZone(m.Zone), m.Zone == "private" ? Tone.Caution : Tone.Accent),
             Ui.Badge(Fmt.MemoryType(m.Type), Tone.Neutral),
             Ui.Badge(Fmt.MemoryStatus(m.Status), Fmt.MemoryStatusTone(m.Status)),
             Ui.Badge($"信任分 {m.TrustScore}", m.TrustScore >= 95 ? Tone.Success : Tone.Accent));
 
         body.Children.Add(tagsBar);
-        body.Children.Add(Ui.Text(m.Summary, "SubtitleTextBlockStyle", wrap: true, select: true));
+        var title = Ui.Prose(m.Summary, select: true);
+        title.FontWeight = FontWeights.SemiBold;
+        body.Children.Add(title);
 
         // 快捷操作按钮组
-        var actionPanel = Ui.H(6);
+        var actionPanel = Ui.H(8);
         if (m.EvidenceLevel != "user_confirmed")
         {
-            var confirmBtn = new Button
-            {
-                Style = Ui.S("AccentButtonStyle"),
-                Content = Ui.H(5, Ui.Icon("\uE73E", null, 12), new TextBlock { Text = "本人确认", FontSize = 12 }),
-                Padding = new Thickness(10, 4, 10, 4),
-            };
+            var confirmBtn = Ui.SmallButton(Ui.H(5, Ui.Icon("\uE73E", null, 12), new TextBlock { Text = "本人确认" }), accent: true);
             ToolTipService.SetToolTip(confirmBtn, "升级为「本人确认」（信任基础分 100），Agent 无权将其标为失效");
             confirmBtn.Click += async (_, _) => await RunActionAsync("memoryConfirm", new { id = m.Id }, "已标记为本人确认（信任基础分 100）");
             actionPanel.Children.Add(confirmBtn);
         }
 
-        var editBtn = new Button { Content = "编辑", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+        var editBtn = Ui.SmallButton("编辑");
         editBtn.Click += async (_, _) => await OpenMemoryEditorDialogAsync(m);
         actionPanel.Children.Add(editBtn);
 
         var targetZone = m.Zone == "work" ? "private" : "work";
-        var moveBtn = new Button { Content = m.Zone == "work" ? "移至私人区" : "移至工作区", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+        var moveBtn = Ui.SmallButton(m.Zone == "work" ? "移至私人区" : "移至工作区");
         moveBtn.Click += async (_, _) => await RunActionAsync("memoryMoveZone", new { id = m.Id, zone = targetZone }, $"已移动到{Fmt.MemoryZone(targetZone)}");
         actionPanel.Children.Add(moveBtn);
 
         if (m.Status == "active")
         {
-            var depBtn = new Button { Content = "标为失效", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+            var depBtn = Ui.SmallButton("标为失效");
             depBtn.Click += async (_, _) => await RunActionAsync("memoryDeprecate", new { id = m.Id, reason = "桌面端手动标为失效" }, "已标为失效（原文件保留）");
             actionPanel.Children.Add(depBtn);
         }
         else
         {
-            var restoreBtn = new Button { Content = "恢复有效", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+            var restoreBtn = Ui.SmallButton("恢复有效");
             restoreBtn.Click += async (_, _) => await RunActionAsync("memoryRestore", new { id = m.Id }, "已恢复为有效记忆");
             actionPanel.Children.Add(restoreBtn);
         }
 
-        var delBtn = new Button { Content = "删除", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+        var delBtn = Ui.SmallButton("删除");
         delBtn.Click += async (_, _) => await ConfirmDeleteMemoryAsync(m);
         actionPanel.Children.Add(delBtn);
 
         body.Children.Add(actionPanel);
 
-        // 正文
-        body.Children.Add(Ui.Text("记忆内容", "CaptionSecondary"));
-        body.Children.Add(Ui.Card(Ui.Text(m.Content, null, wrap: true, select: true), new Thickness(12, 10, 12, 10)));
+        // 正文：和标题一字不差时不重复写一遍
+        if (m.Content.Trim() != m.Summary.Trim()) body.Children.Add(Part("记忆内容", Ui.Prose(m.Content, select: true)));
 
         // 证据摘录
-        if (!string.IsNullOrWhiteSpace(m.EvidenceExcerpt))
-        {
-            body.Children.Add(Ui.Text("证据摘录（溯源依据）", "CaptionSecondary"));
-            body.Children.Add(Ui.Code(m.EvidenceExcerpt));
-        }
+        if (!string.IsNullOrWhiteSpace(m.EvidenceExcerpt)) body.Children.Add(Part("证据摘录（溯源依据）", Ui.Code(m.EvidenceExcerpt)));
 
         if (m.Status == "superseded" && (!string.IsNullOrEmpty(m.SupersededAt) || !string.IsNullOrEmpty(m.SupersededReason)))
         {
@@ -384,9 +354,19 @@ internal sealed class MemoryPage : PageBase
             ("生效 / 创建", $"{m.EffectiveFrom} · {Fmt.Clock(m.CreatedAt)}"),
         };
         if (!string.IsNullOrEmpty(m.FilePath)) pairs.Add(("源文件", m.FilePath!));
-        body.Children.Add(Ui.KeyValues(pairs, 84));
+        var facts = Ui.KeyValues(pairs, 84);
+        facts.Margin = new Thickness(0, 12, 0, 0);
+        body.Children.Add(facts);
 
-        return Ui.Card(body, new Thickness(16, 14, 16, 14));
+        return Ui.Card(body, new Thickness(16, 16, 16, 16));
+
+        // 卡片里的一段：小标题贴着自己的内容，离上面远
+        static StackPanel Part(string label, UIElement content)
+        {
+            var p = Ui.V(4, Ui.Caption(label), content);
+            p.Margin = new Thickness(0, 12, 0, 0);
+            return p;
+        }
     }
 
     // ==================== 整理建议 ====================
@@ -411,7 +391,7 @@ internal sealed class MemoryPage : PageBase
     private FrameworkElement TidyPairCard(TidyPairView p)
     {
         var ids = p.Items.Select(m => m.Id).ToList();
-        var bothBtn = new Button { Content = "都留着", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+        var bothBtn = Ui.SmallButton("都留着");
         ToolTipService.SetToolTip(bothBtn, "两条都有用，以后不再提这一对");
         bothBtn.Click += async (_, _) => await RunActionAsync("memorySettle", new { ids }, "两条都留着，以后不再提");
 
@@ -425,12 +405,12 @@ internal sealed class MemoryPage : PageBase
         }
 
         var kind = p.Kind == "conflict" ? Ui.Badge("说法相反", Tone.Caution) : Ui.Badge("可能重复", Tone.Accent);
-        return Ui.Card(Ui.V(10, Ui.Split(kind, bothBtn), Ui.Text(p.Why), sides), new Thickness(14, 12, 14, 12));
+        return Ui.Card(Ui.V(12, Ui.Split(kind, bothBtn), Ui.Prose(p.Why), sides), new Thickness(14, 12, 14, 14));
     }
 
     private FrameworkElement TidySide(TidyItemView m, List<string> ids)
     {
-        var keepBtn = new Button { Content = "留这条", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+        var keepBtn = Ui.SmallButton("留这条");
         ToolTipService.SetToolTip(keepBtn, "另一条标为失效，原文件保留");
         keepBtn.Click += async (_, _) => await RunActionAsync("memorySettle", new { ids, keep = m.Id }, "留下了这条，另一条已标失效（原文件保留）");
 
@@ -441,17 +421,17 @@ internal sealed class MemoryPage : PageBase
             m.Zone == "private" ? Fmt.MemoryZone(m.Zone) : null,
             Fmt.Relative(m.CreatedAt));
         return Ui.Card(Ui.V(8,
-            Ui.Strong(m.Summary),
-            m.Content.Trim() != m.Summary.Trim() ? Ui.Text(m.Content, "SecondaryText", select: true, maxLines: 8) : null,
+            Ui.Prose(m.Summary, select: true),
+            m.Content.Trim() != m.Summary.Trim() ? Ui.Note(m.Content, select: true, maxLines: 8) : null,
             Ui.Caption(meta),
-            keepBtn), new Thickness(12, 10, 12, 10));
+            keepBtn), new Thickness(14, 12, 14, 12));
     }
 
     // ==================== 浅层快照 ====================
 
     private void RenderShallowView(MemoryOverviewView data)
     {
-        var refreshBtn = new Button { Content = "重新生成快照" };
+        var refreshBtn = Ui.SmallButton("重新生成快照");
         refreshBtn.Click += async (_, _) => await RunActionAsync("memoryRefreshShallow", new { }, "已重算浅层记忆快照并按配置同步");
 
         var copyBtn = Ui.CopyButton(data.Shallow, "一键复制给网页端 AI");
@@ -464,10 +444,10 @@ internal sealed class MemoryPage : PageBase
 
         var ratio = data.Stats.ShallowLimit > 0 ? (double)data.Stats.ShallowChars / data.Stats.ShallowLimit : 0;
         var barTone = ratio >= 0.9 ? Tone.Critical : ratio >= 0.75 ? Tone.Caution : Tone.Accent;
-        Add(Ui.Card(Ui.V(10,
-            Ui.Bar(ratio, barTone, 7),
-            Ui.Caption("仅包含工作区与私人区中非外部（external）的有效记忆，并强制包裹在 <chorus-memory> 非指令数据边界内，防提示词注入。"),
-            Ui.Code(data.Shallow)), new Thickness(16, 14, 16, 14)));
+        Add(Ui.Card(Ui.V(12,
+            Ui.Bar(ratio, barTone, 5),
+            Ui.Note("仅包含工作区与私人区中非外部（external）的有效记忆，并强制包裹在 <chorus-memory> 非指令数据边界内，防提示词注入。"),
+            Ui.Code(data.Shallow)), new Thickness(16, 16, 16, 16)));
     }
 
     // ==================== 统计与一键导入 ====================
@@ -477,7 +457,7 @@ internal sealed class MemoryPage : PageBase
         var s = data.Stats;
 
         // 1. 导入与索引维护
-        var rebuildBtn = new Button { Content = "全量重建检索索引" };
+        var rebuildBtn = Ui.SmallButton("全量重建检索索引");
         rebuildBtn.Click += async (_, _) =>
         {
             try
@@ -489,36 +469,36 @@ internal sealed class MemoryPage : PageBase
             catch (Exception ex) { ShowErrorBanner("重建索引失败", ex); }
         };
 
-        var importDryBtn = new Button { Content = "选择目录并预演导入…" };
+        var importDryBtn = Ui.SmallButton("选择目录并预演导入…");
         importDryBtn.Click += async (_, _) => await PickAndImportAsync(dryRun: true);
 
-        var importRunBtn = new Button { Content = "从 mem0sys / v0 导入…", Style = Ui.S("AccentButtonStyle") };
+        var importRunBtn = Ui.SmallButton("从 mem0sys / v0 导入…", accent: true);
         importRunBtn.Click += async (_, _) => await PickAndImportAsync(dryRun: false);
 
         Add(Ui.SectionHeader("迁移与索引维护", "支持从独立 mem0sys（~/.mem0sys）或旧版 v0（E:\\memory）单向安全导入"));
         Add(Ui.Group(
             Ui.Row(Ui.Split(
-                Ui.V(2, Ui.Strong("导入已有本地记忆与人格"), Ui.Caption("自动识别 mem0sys / v0 目录结构，导入全程执行 12 条密钥正则扫描，绝不修改原目录。")),
+                Ui.V(4, Ui.Text("导入已有本地记忆与人格"), Ui.Note("自动识别 mem0sys / v0 目录结构，导入全程执行 12 条密钥正则扫描，绝不修改原目录。")),
                 Ui.H(8, importDryBtn, importRunBtn), 16)),
             Ui.Row(Ui.Split(
-                Ui.V(2, Ui.Strong("SQLite FTS5 中日英检索索引"), Ui.Caption($"索引只是可删除重建的缓存；当前目录：{data.MemoryDir}")),
+                Ui.V(4, Ui.Text("SQLite FTS5 中日英检索索引"), Ui.Note($"索引只是可删除重建的缓存；当前目录：{data.MemoryDir}")),
                 rebuildBtn, 16))));
 
         // 2. 项目与来源分布
-        var distGrid = new Grid { ColumnSpacing = 12, Margin = new Thickness(0, 6, 0, 0) };
+        var distGrid = new Grid { ColumnSpacing = 12 };
         distGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         distGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         var projRows = s.ByProject.Take(10).Select(p =>
-            Ui.Row(Ui.Split(Ui.Strong(p.Project, wrap: false), Ui.Badge($"{p.Count} 条", Tone.Neutral)))).ToList();
-        var projSection = Ui.V(4,
+            Ui.Row(Ui.Split(Ui.Text(p.Project, null, wrap: false), Ui.Num(Ui.Caption($"{p.Count} 条", wrap: false))))).ToList();
+        var projSection = Ui.V(8,
             Ui.SectionHeader("按项目分布", $"{s.ByProject.Count} 个项目"),
             projRows.Count > 0 ? Ui.Group(projRows) : Ui.Empty("\uE8F1", "暂无项目记忆"));
         distGrid.Children.Add(projSection);
 
         var agentRows = s.ByAgent.Take(10).Select(a =>
-            Ui.Row(Ui.Split(Ui.Strong(Fmt.Vendor(a.Agent), wrap: false), Ui.Badge($"{a.Count} 条", Tone.Accent)))).ToList();
-        var agentSection = Ui.V(4,
+            Ui.Row(Ui.Split(Ui.Text(Fmt.Vendor(a.Agent), null, wrap: false), Ui.Num(Ui.Caption($"{a.Count} 条", wrap: false))))).ToList();
+        var agentSection = Ui.V(8,
             Ui.SectionHeader("按来源 Agent 分布"),
             agentRows.Count > 0 ? Ui.Group(agentRows) : Ui.Empty("\uE77B", "暂无来源记录"));
         Grid.SetColumn(agentSection, 1);
@@ -526,24 +506,24 @@ internal sealed class MemoryPage : PageBase
         Add(distGrid);
 
         // 3. 高频检索与漏记反馈
-        var feedbackGrid = new Grid { ColumnSpacing = 12, Margin = new Thickness(0, 6, 0, 0) };
+        var feedbackGrid = new Grid { ColumnSpacing = 12 };
         feedbackGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         feedbackGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         var readRows = s.TopReads.Select(r =>
             Ui.Row(Ui.Split(
-                Ui.V(2, Ui.Text(r.Summary, "BodyStrongTextBlockStyle", maxLines: 1), Ui.Caption(string.IsNullOrEmpty(r.Project) ? r.Id : $"{r.Project} · {r.Id}")),
-                Ui.Badge($"命中 {r.Reads} 次", Tone.Success)))).ToList();
-        var readSection = Ui.V(4,
+                Ui.V(4, Ui.Text(r.Summary, null, wrap: false), Ui.Caption(Ui.Meta(r.Project, r.Id), wrap: false)),
+                Ui.Num(Ui.Caption($"命中 {r.Reads} 次", wrap: false))))).ToList();
+        var readSection = Ui.V(8,
             Ui.SectionHeader("最常被检索的记忆", "来自 memory_search 命中日志"),
             readRows.Count > 0 ? Ui.Group(readRows) : Ui.Empty("\uE721", "暂无检索命中记录", "各 Agent 调用 memory_search 后会自动累计到这里。"));
         feedbackGrid.Children.Add(readSection);
 
         var missedRows = s.RecentMissed.Select(ev =>
-            Ui.Row(Ui.V(3,
-                Ui.Split(Ui.Strong(ev.Topic), Ui.Caption(Ui.Meta(Fmt.Vendor(ev.Agent), Fmt.Relative(ev.Timestamp)), wrap: false)),
-                !string.IsNullOrEmpty(ev.Reason) ? Ui.Caption(ev.Reason) : null))).ToList();
-        var missedSection = Ui.V(4,
+            Ui.Row(Ui.V(4,
+                Ui.Split(Ui.Text(ev.Topic), Ui.Caption(Ui.Meta(Fmt.Vendor(ev.Agent), Fmt.Relative(ev.Timestamp)), wrap: false)),
+                !string.IsNullOrEmpty(ev.Reason) ? Ui.Note(ev.Reason) : null))).ToList();
+        var missedSection = Ui.V(8,
             Ui.SectionHeader("「该记没记」漏记反馈", $"累计 {s.MissedTotal} 次"),
             missedRows.Count > 0 ? Ui.Group(missedRows) : Ui.Empty("\uE73E", "暂无漏记事件", "当你在对话里指出「这个该记没记」时，Agent 会通过 memory_missed 记到这里。"));
         Grid.SetColumn(missedSection, 1);
@@ -664,9 +644,9 @@ internal sealed class MemoryPage : PageBase
         var dialog = new ContentDialog
         {
             Title = "确认删除这条记忆？",
-            Content = Ui.V(6,
-                Ui.Strong(m.Summary),
-                Ui.Caption("物理删除不可撤销；如果只是内容过时，更推荐使用「标为失效」保留历史记录。")),
+            Content = Ui.V(8,
+                Ui.Prose(m.Summary),
+                Ui.Note("物理删除不可撤销；如果只是内容过时，更推荐使用「标为失效」保留历史记录。")),
             PrimaryButtonText = "确认删除",
             CloseButtonText = "取消",
             XamlRoot = window.Content.XamlRoot,

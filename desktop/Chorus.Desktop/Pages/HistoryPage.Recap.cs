@@ -88,8 +88,8 @@ internal sealed partial class HistoryPage
             var open = new Button { Content = "浏览本机会话" };
             open.Click += (_,_) => App.Instance.Window!.GoTo("workspace");
             Add(Ui.Group(Ui.Row(Ui.V(8, Ui.Strong("这段时间还没有协作记录"),
-                Ui.Caption("在已连接 Chorus 的 Agent 里试试说“请 Claude 复核这个方案，再把结论告诉我”。"),
-                Ui.Caption("想回顾之前的工作？打开上方的「项目协作图」，查看各个 Agent 的本地会话。"), Ui.H(8, connect, open)))));
+                Ui.Note("在已连接 Chorus 的 Agent 里试试说“请 Claude 复核这个方案，再把结论告诉我”。"),
+                Ui.Note("想回顾之前的工作？打开上方的「项目协作图」，查看各个 Agent 的本地会话。"), Ui.H(8, connect, open)))));
             return;
         }
         var items = page.Items.Where(i => _focus == "" || i.Group == _focus).ToList();
@@ -138,11 +138,9 @@ internal sealed partial class HistoryPage
             _ => ("进展", Tone.Accent),
         };
         var actor = i.Actor?.Split('#')[0];
-        var line = Ui.H(10, Ui.Caption(i.Local.ToString("HH:mm")), Ui.Badge(label, tone),
-            string.IsNullOrEmpty(actor) ? null : Ui.Caption(Fmt.Vendor(actor)));
-        var content = Ui.V(4, line, Ui.Strong(Ui.Meta(i.Title, i.Role)));
+        var what = Ui.V(4, Ui.Caption(Ui.Meta(i.Title, i.Role)));
         if (i.Kind == "start" && i.After.Length > 0)
-            content.Children.Add(Ui.Caption("前置步骤 · " + string.Join("、", i.After)));
+            what.Children.Add(Ui.Caption("前置步骤 · " + string.Join("、", i.After)));
         var text = i.Kind == "plan" ? i.Assignment ?? i.Text : i.Text;
         if (i.Kind == "finish" && i.Status == "failed")
             text = text.Contains("登录 Antigravity CLI") ? "请先登录 Antigravity CLI，再重试此步骤。"
@@ -150,8 +148,10 @@ internal sealed partial class HistoryPage
                 : text.StartsWith("start_failed:") ? "无法启动 Agent，请检查是否已安装并登录。"
                 : "打开执行详情查看失败原因。";
         if (i.Kind != "start" && text.Length > 0)
-            content.Children.Add(Ui.Text(text, "SecondaryText", maxLines: 3));
-        return Ui.Row(content, () => {
+            what.Children.Add(Ui.Prose(text, maxLines: 3));
+        what.Margin = new Thickness(0, 2, 0, 0);
+        var who = Ui.V(4, Ui.Badge(label, tone), string.IsNullOrEmpty(actor) ? null : Ui.Caption(Fmt.Vendor(actor)));
+        return Ui.Row(LogRow(i.Local.ToString("HH:mm"), who, what), () => {
             if (i.DispatchId is long id) Parts.OpenDispatch(id);
             else Parts.OpenTask(i.TaskId);
         }, i.DispatchId.HasValue ? "查看执行详情" : "查看任务");

@@ -55,7 +55,7 @@ internal sealed class OverviewPage : PageBase
             Add(Ui.Group(o.Recent.Select(d => Parts.DispatchRow(d, showTask: true, Tickers))));
         }
 
-        if (!o.IsDefaultHome) Add(new TextBlock { Text = $"数据目录：{o.Home}", Style = Ui.S("CaptionTertiary"), Margin = new Thickness(2, 12, 2, 0), IsTextSelectionEnabled = true });
+        if (!o.IsDefaultHome) Add(new TextBlock { Text = $"数据目录：{o.Home}", Style = Ui.S("CaptionSecondary"), Margin = new Thickness(2, 12, 2, 0), IsTextSelectionEnabled = true });
     }
 
     private void RenderWelcome(OverviewView o)

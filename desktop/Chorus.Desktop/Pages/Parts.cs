@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 namespace Chorus.Desktop.Pages;
 
 // 几个页面共用的列表行：需要你、派遣、任务、审批、布告板、审计事件、会话。
-// 都是放进 Ui.Group 的行：同一组共用一张卡片，行间细线分隔。
+// 都是放进 Ui.Group 的行：同一组共用一张卡片，靠行间留白分开。
 internal static class Parts
 {
     private static Navigator Nav => App.Instance.Window!.Navigator;
@@ -47,7 +47,7 @@ internal static class Parts
     public static FrameworkElement Attention(AttentionItem a, List<Action> tickers)
     {
         var (glyph, iconStyle) = AttentionIcon(a.Kind);
-        var when = new TextBlock { Style = Ui.S("CaptionSecondary"), TextWrapping = TextWrapping.NoWrap };
+        var when = Ui.Num(new TextBlock { Style = Ui.S("CaptionSecondary"), TextWrapping = TextWrapping.NoWrap });
         if (a.Kind == "approval" && a.ExpiresAt is not null)
         {
             void Tick() => when.Text = Fmt.Countdown(a.ExpiresAt);
@@ -58,10 +58,10 @@ internal static class Parts
         {
             when.Text = Fmt.Relative(a.CreatedAt);
         }
-        var meta = Ui.Text(Ui.Meta(Fmt.AttentionKind(a.Kind), a.TaskTitle, a.DispatchId is long d ? $"d{d}" : null, a.Vendor is null ? null : Fmt.Vendor(a.Vendor)), "CaptionSecondary", wrap: false);
-        var body = Ui.V(6, Ui.Split(meta, when));
-        body.Children.Add(a.Kind == "approval" ? Ui.Code(a.Title) : Ui.Text(a.Title, "BodyStrongTextBlockStyle", select: true, maxLines: 3));
-        if (!string.IsNullOrWhiteSpace(a.Detail)) body.Children.Add(Ui.Text(a.Detail!, "CaptionSecondary", select: true, maxLines: 3));
+        var meta = Ui.Caption(Ui.Meta(a.TaskTitle, a.DispatchId is long d ? $"d{d}" : null, a.Vendor is null ? null : Fmt.Vendor(a.Vendor)), wrap: false);
+        var body = Ui.V(4, Ui.Split(Ui.Line(8, 1, Ui.Strong(Fmt.AttentionKind(a.Kind), wrap: false), meta), when));
+        body.Children.Add(a.Kind == "approval" ? Ui.Code(a.Title) : Ui.Prose(a.Title, select: true, maxLines: 3));
+        if (!string.IsNullOrWhiteSpace(a.Detail)) body.Children.Add(Ui.Note(a.Detail!, select: true, maxLines: 3));
 
         var buttons = Ui.H(8);
         if (a.ApprovalId is string id)
@@ -74,22 +74,25 @@ internal static class Parts
         };
         buttons.Children.Add(view);
         if (a.Actions.Count > 0) buttons.Children.Add(Ui.CommandsButton(a.Kind == "approval" ? "复制命令" : "处理办法", a.Actions));
-        body.Children.Add(buttons);
+        body.Children.Add(Ui.Actions(buttons));
         return Ui.Row(Ui.WithIcon(Ui.Icon(glyph, iconStyle, 18), body));
     }
 
     public static FrameworkElement DispatchRow(DispatchView d, bool showTask, List<Action> tickers)
     {
         var tone = Fmt.DispatchTone(d.Status);
-        var line1 = Ui.H(8, Ui.Strong($"d{d.DispatchId}", wrap: false), Ui.Text(Ui.Meta(Fmt.Vendor(d.Vendor), Fmt.Mode(d.Mode), d.Model), "SecondaryText", wrap: false), Ui.Badge(Fmt.DispatchStatus(d.Status), tone));
-        if (d.HasQuestion) line1.Children.Add(Ui.Badge("提了问题", Tone.Caution));
-        if (d.StaleRejections > 0) line1.Children.Add(Ui.Badge($"迟到回报 ×{d.StaleRejections}", Tone.Neutral));
+        var line1 = Ui.Line(8, 1,
+            Ui.Strong($"d{d.DispatchId}", wrap: false),
+            Ui.Text(Ui.Meta(Fmt.Vendor(d.Vendor), Fmt.Mode(d.Mode), d.Model), "SecondaryText", wrap: false),
+            Ui.Badge(Fmt.DispatchStatus(d.Status), tone),
+            d.HasQuestion ? Ui.Badge("提了问题", Tone.Caution) : null,
+            d.StaleRejections > 0 ? Ui.Badge($"迟到回报 ×{d.StaleRejections}", Tone.Neutral) : null);
         var gist = d.Status is "failed" or "unknown" ? Fmt.FirstLine(d.Error ?? d.Summary) : Fmt.FirstLine(d.Summary);
         var line2 = Ui.Meta(showTask ? d.TaskTitle : null, gist);
-        var left = Ui.V(3, line1);
+        var left = Ui.V(4, line1);
         if (!string.IsNullOrEmpty(line2)) left.Children.Add(Ui.Text(line2, "CaptionSecondary", wrap: false));
 
-        var duration = new TextBlock { HorizontalAlignment = HorizontalAlignment.Right };
+        var duration = Ui.Num(new TextBlock { HorizontalAlignment = HorizontalAlignment.Right });
         var started = Fmt.Parse(d.StartedAt);
         if (d.Status is "running" or "pending" && started is not null)
         {
@@ -103,8 +106,8 @@ internal static class Parts
         }
         var usage = d.Usage is null ? null : Ui.Meta($"{Fmt.Tokens(d.Usage.InputTokens + d.Usage.OutputTokens)} tokens", d.Usage.CostUsd is null ? null : Fmt.Cost(d.Usage.CostUsd));
         var when = d.Status is "running" or "pending" ? $"{Fmt.Clock(d.StartedAt ?? d.CreatedAt)} 开始" : Fmt.Relative(d.EndedAt ?? d.CreatedAt);
-        var right = Ui.V(2, duration, new TextBlock { Text = Ui.Meta(usage, when), Style = Ui.S("CaptionSecondary"), HorizontalAlignment = HorizontalAlignment.Right });
-        return Ui.Row(Ui.Split(left, Ui.H(12, right, Ui.Chevron())), () => OpenDispatch(d.DispatchId));
+        var right = Ui.V(4, duration, Ui.Num(new TextBlock { Text = Ui.Meta(usage, when), Style = Ui.S("CaptionSecondary"), HorizontalAlignment = HorizontalAlignment.Right }));
+        return Ui.Row(Ui.Split(left, Ui.H(12, right, Ui.Chevron()), 24), () => OpenDispatch(d.DispatchId));
     }
 
     public static FrameworkElement TaskRow(TaskSummaryView t)
@@ -123,13 +126,13 @@ internal static class Parts
         var stats = t.Counts.Dispatches == 0 ? "还没派遣过" : $"{t.Counts.Dispatches} 次派遣 · 成功 {t.Counts.Succeeded} · 失败 {t.Counts.Failed}";
         var right = Ui.V(2,
             new TextBlock { Text = Fmt.Relative(t.UpdatedAt), Style = Ui.S("CaptionSecondary"), HorizontalAlignment = HorizontalAlignment.Right },
-            new TextBlock { Text = stats, Style = Ui.S("CaptionTertiary"), HorizontalAlignment = HorizontalAlignment.Right });
+            new TextBlock { Text = stats, Style = Ui.S("CaptionSecondary"), HorizontalAlignment = HorizontalAlignment.Right });
         return Ui.Row(Ui.Split(left, Ui.H(12, right, Ui.Chevron())), () => OpenTask(t.TaskId));
     }
 
     public static FrameworkElement Approval(ApprovalView ap, List<Action> tickers)
     {
-        var when = new TextBlock { Style = Ui.S("CaptionSecondary"), TextWrapping = TextWrapping.NoWrap };
+        var when = Ui.Num(new TextBlock { Style = Ui.S("CaptionSecondary"), TextWrapping = TextWrapping.NoWrap });
         if (ap.Status == "pending")
         {
             void Tick() => when.Text = Fmt.Countdown(ap.ExpiresAt);
@@ -141,13 +144,13 @@ internal static class Parts
             when.Text = Fmt.Relative(ap.DecidedAt ?? ap.CreatedAt);
         }
         var kind = ap.Kind == "human_permission" ? "要人批准的操作" : "有歧义，需要你拍板";
-        var head = Ui.Split(Ui.H(8, Ui.Badge(Fmt.ApprovalStatus(ap.Status), Fmt.ApprovalTone(ap.Status)), Ui.Text(Ui.Meta(kind, ap.ApprovalId, ap.DispatchId is long d ? $"d{d}" : null), "CaptionSecondary", wrap: false)), when);
-        var body = Ui.V(6, head, Ui.Code(ap.Action), Ui.Text($"范围：{ap.Scope}", "CaptionSecondary", select: true));
+        var head = Ui.Split(Ui.Line(8, 1, Ui.Badge(Fmt.ApprovalStatus(ap.Status), Fmt.ApprovalTone(ap.Status)), Ui.Text(Ui.Meta(kind, ap.ApprovalId, ap.DispatchId is long d ? $"d{d}" : null), "CaptionSecondary", wrap: false)), when);
+        var body = Ui.V(4, head, Ui.Code(ap.Action), Ui.Note($"范围：{ap.Scope}", select: true));
         if (ap.Status == "pending")
         {
             var buttons = Ui.H(8, DecisionButtons(ap.ApprovalId));
             if (ap.Actions.Count > 0) buttons.Children.Add(Ui.CommandsButton("复制命令", ap.Actions));
-            body.Children.Add(buttons);
+            body.Children.Add(Ui.Actions(buttons));
         }
         else if (ap.DecidedBy is not null)
         {
@@ -164,26 +167,41 @@ internal static class Parts
             "question" => Tone.Caution,
             _ => Tone.Neutral,
         };
-        var badges = Ui.H(8, Ui.Badge(Fmt.BoardKind(e.Kind), tone));
-        if (e.Status == "resolved") badges.Children.Add(Ui.Badge("已解决", Tone.Success));
-        if (e.Status == "superseded") badges.Children.Add(Ui.Badge("已作废", Tone.Neutral));
-        badges.Children.Add(Ui.Text(Ui.Meta(e.Author, e.To is null ? null : $"写给 {e.To}", e.DispatchId is long d ? $"d{d}" : null, e.EntryId), "CaptionSecondary", wrap: false));
-        var body = Ui.V(6, Ui.Split(badges, Ui.Caption(Fmt.Relative(e.CreatedAt), wrap: false)));
+        var badges = Ui.Line(8, 2,
+            Ui.Badge(Fmt.BoardKind(e.Kind), tone),
+            e.Status == "resolved" ? Ui.Badge("已解决", Tone.Success) : e.Status == "superseded" ? Ui.Badge("已作废", Tone.Neutral) : null,
+            Ui.Text(Ui.Meta(e.Author, e.To is null ? null : $"写给 {e.To}", e.DispatchId is long d ? $"d{d}" : null, e.EntryId), "CaptionSecondary", wrap: false));
+        var body = Ui.V(4, Ui.Split(badges, Ui.Caption(Fmt.Relative(e.CreatedAt), wrap: false)));
         var text = e.Body.Trim();
         if (text.Length > 360 || text.Count(c => c == '\n') > 6)
-            body.Children.Add(Ui.Expander($"board:{e.EntryId}", Fmt.FirstLine(text, 90), Ui.Text(text, null, select: true), expanded));
+            body.Children.Add(Ui.Expander($"board:{e.EntryId}", Fmt.FirstLine(text, 90), Ui.Prose(text, select: true), expanded));
         else
-            body.Children.Add(Ui.Text(text, null, select: true));
+            body.Children.Add(Ui.Prose(text, select: true));
         if (e.Refs.Count > 0) body.Children.Add(Ui.Caption("引用：" + string.Join("、", e.Refs)));
         return Ui.Row(body);
     }
 
     public static FrameworkElement AuditRow(AuditView ev, bool showTask)
     {
-        var left = Ui.H(10, Ui.Dot(Fmt.AuditTone(ev.Tone), 7), Ui.Text(ev.Label, null, wrap: false));
-        var right = Ui.Caption(Ui.Meta(showTask ? ev.TaskId : null, ev.DispatchId is long d ? $"d{d}" : null, ev.Event, Fmt.Clock(ev.Ts)), wrap: false);
+        // 时间、事情、出处三列对齐，从左往右读
+        var g = new Grid { ColumnSpacing = 12, Padding = new Thickness(14, 7, 14, 7) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Wide(80)) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+        var cells = new FrameworkElement[]
+        {
+            Ui.Num(Ui.Caption(Fmt.Clock(ev.Ts), wrap: false)),
+            Ui.Line(8, 1, Ui.Dot(Fmt.AuditTone(ev.Tone), 7), Ui.Text(ev.Label, null, wrap: false)),
+            Ui.Caption(Ui.Meta(showTask ? ev.TaskId : null, ev.DispatchId is long d ? $"d{d}" : null, ev.Event), wrap: false),
+        };
+        for (var i = 0; i < cells.Length; i++)
+        {
+            cells[i].VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(cells[i], i);
+            g.Children.Add(cells[i]);
+        }
         var detail = ev.Detail.ValueKind is System.Text.Json.JsonValueKind.Undefined or System.Text.Json.JsonValueKind.Null ? null : ev.Detail.GetRawText();
-        var row = new Border { Padding = new Thickness(14, 7, 14, 7), Child = Ui.Split(left, right) };
+        var row = new Border { Child = g };
         if (detail is not null) ToolTipService.SetToolTip(row, detail.Length > 600 ? detail[..600] + "…" : detail);
         return row;
     }

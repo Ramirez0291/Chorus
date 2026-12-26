@@ -20,20 +20,12 @@ internal sealed partial class HistoryPage : PageBase
     public HistoryPage(string tab = "week") : base(tab == "usage" ? "Chorus 派遣用量" : null)
     {
         _tab = tab;
-        var bar = new SelectorBar();
-        foreach (var (label, tag) in new[] { ("项目回顾", "week"), ("协作记录", "recap"), ("项目协作图", "projects"), ("执行记录", "dispatches"), ("审计日志", "audit") })
+        HeaderLeft.Children.Add(Ui.Tabs([("项目回顾", "week"), ("协作记录", "recap"), ("项目协作图", "projects"), ("执行记录", "dispatches"), ("审计日志", "audit")], _tab, picked =>
         {
-            var item = new SelectorBarItem { Text = label, Tag = tag };
-            bar.Items.Add(item);
-            if (tag == _tab) bar.SelectedItem = item;
-        }
-        bar.SelectionChanged += (s, e) =>
-        {
-            _tab = (string)s.SelectedItem.Tag;
+            _tab = picked;
             _needsWeekRender = true;
             _ = Refresh(force: true);
-        };
-        HeaderLeft.Children.Add(bar);
+        }));
         UpdateHeaderVisibility();
     }
 
@@ -153,7 +145,7 @@ internal sealed partial class HistoryPage : PageBase
         {
             var tokens = b.InputTokens + b.OutputTokens;
             var line = Ui.Split(
-                Ui.H(10, Ui.Strong(Fmt.Vendor(vendor), wrap: false), Ui.Caption($"{b.Dispatches} 次 · 成功 {b.Succeeded} · 失败 {b.Failed}", wrap: false)),
+                Ui.H(8, Ui.Strong(Fmt.Vendor(vendor), wrap: false), Ui.Caption($"{b.Dispatches} 次 · 成功 {b.Succeeded} · 失败 {b.Failed}", wrap: false)),
                 Ui.Caption(Ui.Meta($"{Fmt.Tokens(tokens)} tokens", b.CostUsd is null ? null : Fmt.Cost(b.CostUsd), Fmt.Duration(b.DurationMs)), wrap: false));
             vendorRows.Add(Ui.Row(Ui.V(8, line, Ui.Bar(tokens / (double)totalTokens, Tone.Accent))));
         }
@@ -222,4 +214,21 @@ internal sealed partial class HistoryPage : PageBase
     }
 
     private static string? Nullable(string s) => s == "" ? null : s;
+
+    /// <summary>时间线上的一行：什么时候、谁、说了什么，三列对齐，从上往下扫一列就能找到</summary>
+    private static Grid LogRow(string time, FrameworkElement who, FrameworkElement what)
+    {
+        var g = new Grid { ColumnSpacing = 12 };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Wide(time.Length > 5 ? 72 : 36)) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Wide(108)) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var at = Ui.Num(Ui.Caption(time, wrap: false));
+        at.Margin = new Thickness(0, 2, 0, 0);
+        Grid.SetColumn(who, 1);
+        Grid.SetColumn(what, 2);
+        g.Children.Add(at);
+        g.Children.Add(who);
+        g.Children.Add(what);
+        return g;
+    }
 }

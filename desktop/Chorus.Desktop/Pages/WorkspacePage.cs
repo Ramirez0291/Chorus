@@ -73,17 +73,18 @@ internal sealed class WorkspacePage : PageBase
     private readonly StackPanel _sidebarList = new() { Spacing = 2 };
     private readonly Border _centerHeaderHost = new()
     {
+        Style = Ui.S("StageHeader"),
         Padding = new Thickness(18, 10, 18, 8),
         Visibility = Visibility.Collapsed,
     };
     private readonly ScrollViewer _centerScroll;
     private readonly Grid _flowHost = new() { Visibility = Visibility.Collapsed };
-    private readonly StackPanel _centerBody = new() { Spacing = 10 };
+    private readonly StackPanel _centerBody = new() { Spacing = 8 };
     private readonly StackPanel _inspectorBody = new() { Spacing = 8 };
     private readonly Border _composerHost = new()
     {
-        BorderThickness = new Thickness(0, 1, 0, 0),
-        Padding = new Thickness(16, 10, 16, 12),
+        Style = Ui.S("ComposerSurface"),
+        Padding = new Thickness(18, 12, 18, 12),
     };
     private readonly TextBox _searchBox = new()
     {
@@ -124,14 +125,7 @@ internal sealed class WorkspacePage : PageBase
         Grid.SetRow(leftScroll, 1);
         leftGrid.Children.Add(leftScroll);
 
-        var leftBorder = new Border
-        {
-            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SidebarSurfaceBrush"],
-            BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SurfaceBorderBrush"],
-            BorderThickness = new Thickness(0, 0, 1, 0),
-            Child = leftGrid,
-        };
-        _shell.Children.Add(leftBorder);
+        _shell.Children.Add(new Border { Style = Ui.S("SidebarSurface"), Child = leftGrid });
 
         // ---- 中间主工作区（3 行：固定页头 + 可切换的内容/信息流画布 + 底部派活台） ----
         var centerGrid = new Grid();
@@ -139,12 +133,11 @@ internal sealed class WorkspacePage : PageBase
         centerGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         centerGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        _centerHeaderHost.BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SurfaceBorderBrush"];
         centerGrid.Children.Add(_centerHeaderHost);
 
         _centerScroll = new ScrollViewer
         {
-            Content = new Border { Padding = new Thickness(18, 12, 18, 16), Child = _centerBody },
+            Content = new Border { Padding = new Thickness(18, 14, 18, 24), Child = _centerBody },
             HorizontalScrollMode = ScrollMode.Disabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -156,8 +149,6 @@ internal sealed class WorkspacePage : PageBase
         Grid.SetRow(stageHost, 1);
         centerGrid.Children.Add(stageHost);
 
-        _composerHost.Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["ComposerSurfaceBrush"];
-        _composerHost.BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SurfaceBorderBrush"];
         Grid.SetRow(_composerHost, 2);
         centerGrid.Children.Add(_composerHost);
 
@@ -167,19 +158,13 @@ internal sealed class WorkspacePage : PageBase
         // ---- 右侧上下文检查器 ----
         var inspectorScroll = new ScrollViewer
         {
-            Content = new Border { Padding = new Thickness(14, 12, 14, 18), Child = _inspectorBody },
+            Content = new Border { Padding = new Thickness(14, 14, 14, 24), Child = _inspectorBody },
             HorizontalScrollMode = ScrollMode.Disabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
-        _inspectorBorder = new Border
-        {
-            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["InspectorSurfaceBrush"],
-            BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SurfaceBorderBrush"],
-            BorderThickness = new Thickness(1, 0, 0, 0),
-            Child = inspectorScroll,
-        };
+        _inspectorBorder = new Border { Style = Ui.S("InspectorSurface"), Child = inspectorScroll };
         Grid.SetColumn(_inspectorBorder, 2);
         _shell.Children.Add(_inspectorBorder);
 
@@ -255,8 +240,7 @@ internal sealed class WorkspacePage : PageBase
 
     private void UpdateInspectorVisibility()
     {
-        var inspectorWidth = _lastWidth is > 0 and < 1180 ? 252 : 276;
-        _inspectorCol.Width = _inspectorVisible ? new GridLength(inspectorWidth) : new GridLength(0);
+        _inspectorCol.Width = new GridLength(_inspectorVisible ? 276 : 0);
         _inspectorBorder.Visibility = _inspectorVisible ? Visibility.Visible : Visibility.Collapsed;
         if (_inspectorToggleLabel is not null)
             _inspectorToggleLabel.Text = _inspectorVisible ? "收起侧栏" : "展开侧栏";
@@ -382,12 +366,7 @@ internal sealed class WorkspacePage : PageBase
 
     private void RenderTaskList(string q)
     {
-        var filterBtn = new HyperlinkButton
-        {
-            Content = _taskFilter == "open" ? "看全部" : "只看进行中",
-            FontSize = 11,
-            Padding = new Thickness(4, 0, 4, 0),
-        };
+        var filterBtn = Ui.SmallLink(_taskFilter == "open" ? "看全部" : "只看进行中");
         filterBtn.Click += (_, _) =>
         {
             _taskFilter = _taskFilter == "open" ? "all" : "open";
@@ -462,7 +441,7 @@ internal sealed class WorkspacePage : PageBase
                 Style = Ui.S(_selKind == SelectionKind.NativeWorkspace && _selId == wsKey ? "SidebarItemSelectedStyle" : "SidebarItemButtonStyle"),
                 Padding = new Thickness(8, 6, 8, 6),
                 Content = Ui.Split(
-                    Ui.H(6, Ui.Icon("\uE8B7", "IconSecondary", 13), Ui.Strong(wsName, wrap: false)),
+                    Ui.Line(6, 1, Ui.Icon("\uE8B7", "IconSecondary", 13), Ui.Strong(wsName, wrap: false)),
                     activeInWs > 0 ? Ui.Badge($"{activeInWs} 活跃", Tone.Success) : Ui.Caption($"{group.Count()}", wrap: false)),
             };
             wsBtn.Click += (_, _) => Select(SelectionKind.NativeWorkspace, wsKey);
@@ -479,12 +458,7 @@ internal sealed class WorkspacePage : PageBase
                 {
                     Style = Ui.S(selected ? "SidebarItemSelectedStyle" : "SidebarItemButtonStyle"),
                     Padding = new Thickness(20, 5, 8, 5),
-                    Content = Ui.WithIcon(
-                        s.Active ? Ui.Dot(Tone.Success, 6) : Ui.VendorDot(s.Vendor, 6),
-                        Ui.V(1,
-                            Ui.Text(label, null, wrap: false),
-                            Ui.Text(meta, "CaptionTertiary", wrap: false)),
-                        7),
+                    Content = SidebarText(s.Active ? Ui.Dot(Tone.Success, 6) : Ui.VendorDot(s.Vendor, 6), label, meta),
                 };
                 item.Click += (_, _) => Select(SelectionKind.NativeSession, s.Id);
                 _sidebarList.Children.Add(item);
@@ -570,30 +544,24 @@ internal sealed class WorkspacePage : PageBase
     {
         var ovBtn = new Button
         {
-            Content = Ui.H(5, Ui.Icon("\uE8FD", null, 12), new TextBlock { Text = "概览", FontSize = 12 }),
+            Content = Ui.H(5, Ui.Icon("\uE8FD", null, 12), new TextBlock { Text = "概览" }),
             Style = Ui.S(_viewMode == ProjectViewMode.Overview ? "TabButtonSelectedStyle" : "TabButtonStyle"),
-            Padding = new Thickness(10, 4, 10, 4),
+            FontSize = 12,
+            Padding = new Thickness(10, 3, 10, 4),
         };
         ovBtn.Click += (_, _) => SetProjectViewMode(ProjectViewMode.Overview);
 
         var flowBtn = new Button
         {
-            Content = Ui.H(5, Ui.Icon("\uE9D9", null, 12), new TextBlock { Text = "协作图", FontSize = 12 }),
+            Content = Ui.H(5, Ui.Icon("\uE9D9", null, 12), new TextBlock { Text = "协作图" }),
             Style = Ui.S(_viewMode == ProjectViewMode.Flow ? "TabButtonSelectedStyle" : "TabButtonStyle"),
-            Padding = new Thickness(10, 4, 10, 4),
+            FontSize = 12,
+            Padding = new Thickness(10, 3, 10, 4),
         };
         flowBtn.Click += (_, _) => SetProjectViewMode(ProjectViewMode.Flow);
         ToolTipService.SetToolTip(flowBtn, "查看 Agent 之间的协作、文件改动和分支合并记录");
 
-        return new Border
-        {
-            CornerRadius = new CornerRadius(7),
-            Padding = new Thickness(2),
-            BorderThickness = new Thickness(1),
-            BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SurfaceBorderBrush"],
-            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["StatusBarSurfaceBrush"],
-            Child = Ui.H(2, ovBtn, flowBtn),
-        };
+        return new Border { Style = Ui.S("SegmentSurface"), VerticalAlignment = VerticalAlignment.Center, Child = Ui.H(2, ovBtn, flowBtn) };
     }
 
     private void RenderFlowStageHeader()
@@ -624,11 +592,11 @@ internal sealed class WorkspacePage : PageBase
         ToolTipService.SetToolTip(refreshBtn, "重新扫描项目日志与 Git 树");
         refreshBtn.Click += (_, _) => _ = RefreshFlowAsync(force: true);
 
-        var left = Ui.H(10,
+        var left = Ui.Line(12, 1,
             BuildProjectModeToggle(),
-            Ui.V(1,
-                Ui.Text(title, "BodyStrongTextBlockStyle", wrap: false),
-                Ui.Text(subtitle, "CaptionTertiary", wrap: false)));
+            Ui.V(2,
+                Ui.Strong(title, wrap: false),
+                Ui.Caption(subtitle, wrap: false)));
         var right = Ui.H(6, daysPicker, refreshBtn, InspectorToggleButton());
 
         _centerHeaderHost.Child = Ui.Split(left, right, 10);
@@ -815,12 +783,8 @@ internal sealed class WorkspacePage : PageBase
 
     private Button InspectorToggleButton()
     {
-        _inspectorToggleLabel = new TextBlock { Text = _inspectorVisible ? "收起侧栏" : "展开侧栏", FontSize = 12 };
-        var btn = new Button
-        {
-            Content = Ui.H(5, Ui.Icon("\uE8A0", null, 13), _inspectorToggleLabel),
-            Padding = new Thickness(8, 4, 8, 4),
-        };
+        _inspectorToggleLabel = new TextBlock { Text = _inspectorVisible ? "收起侧栏" : "展开侧栏" };
+        var btn = Ui.SmallButton(Ui.H(5, Ui.Icon("\uE8A0", null, 13), _inspectorToggleLabel));
         btn.Click += (_, _) =>
         {
             _userToggledInspector = true;
@@ -835,8 +799,8 @@ internal sealed class WorkspacePage : PageBase
         var o = _overview;
         var n = _native;
 
-        _centerBody.Children.Add(Ui.Header(
-            Ui.V(2,
+        _centerBody.Children.Add(StageTitle(
+            Ui.V(4,
                 Ui.Text("Chorus 协作工作台", "SubtitleTextBlockStyle", wrap: false),
                 Ui.Caption("选择左侧项目，查看会话和协作图。")),
             InspectorToggleButton()));
@@ -866,7 +830,7 @@ internal sealed class WorkspacePage : PageBase
 
         // 4. 本机实时多 Agent 协作动态（解决“刚才的协作任务在 Chorus 里看不到”！）
         var recentSessions = (n?.Sessions ?? []).Take(8).ToList();
-        var goUsage = new HyperlinkButton { Content = "完整用量与模型分配 →", Padding = new Thickness(4, 0, 4, 0) };
+        var goUsage = Ui.SmallLink("完整用量与模型分配 →");
         goUsage.Click += (_, _) => App.Instance.Window?.GoTo("usage");
         _centerBody.Children.Add(Ui.SectionHeader("最近会话", recentSessions.Count > 0 ? $"{recentSessions.Count} 个" : null, goUsage));
 
@@ -882,7 +846,7 @@ internal sealed class WorkspacePage : PageBase
         // 5. 最近结束的 Chorus 派遣
         if (o is not null && o.Recent.Count > 0)
         {
-            var goHistory = new HyperlinkButton { Content = "全部历史 →", Padding = new Thickness(4, 0, 4, 0) };
+            var goHistory = Ui.SmallLink("全部历史 →");
             goHistory.Click += (_, _) => App.Instance.Window?.GoTo("history");
             _centerBody.Children.Add(Ui.SectionHeader("Chorus 最近派遣", null, goHistory));
             _centerBody.Children.Add(Ui.Group(o.Recent.Take(6).Select(d => DispatchCard(d, showTask: true))));
@@ -892,8 +856,8 @@ internal sealed class WorkspacePage : PageBase
     private void RenderTaskStage(TaskDetailView t)
     {
         // 页头：任务名 + 状态 + 快捷操作
-        var headerLeft = Ui.V(3,
-            Ui.H(8,
+        var headerLeft = Ui.V(4,
+            Ui.Line(8, 0,
                 Ui.Text(t.Title, "SubtitleTextBlockStyle", wrap: false),
                 Ui.Badge(Fmt.TaskStatus(t.Status), t.Status == "open" ? Tone.Accent : Tone.Neutral),
                 t.CircuitOpen ? Ui.Badge("已熔断", Tone.Critical) : null),
@@ -902,13 +866,13 @@ internal sealed class WorkspacePage : PageBase
         var actions = Ui.H(6, BuildProjectModeToggle());
         if (!string.IsNullOrEmpty(t.RepoPath))
         {
-            var openDir = new Button { Content = "打开目录", Padding = new Thickness(8, 4, 8, 4) };
+            var openDir = Ui.SmallButton("打开目录");
             openDir.Click += (_, _) => Terminal.OpenFolder(t.RepoPath!);
             actions.Children.Add(openDir);
         }
         if (t.CircuitOpen)
         {
-            var resetBtn = new Button { Content = "重置熔断", Style = Ui.S("AccentButtonStyle"), Padding = new Thickness(8, 4, 8, 4) };
+            var resetBtn = Ui.SmallButton("重置熔断", accent: true);
             resetBtn.Click += async (_, _) =>
             {
                 var err = await ChorusCli.ResetCircuitAsync(t.TaskId);
@@ -919,7 +883,7 @@ internal sealed class WorkspacePage : PageBase
         }
         if (t.Status == "open")
         {
-            var closeBtn = new Button { Content = "标记完成", Padding = new Thickness(8, 4, 8, 4) };
+            var closeBtn = Ui.SmallButton("标记完成");
             closeBtn.Click += async (_, _) =>
             {
                 var err = await ChorusCli.CloseTaskAsync(t.TaskId, "done");
@@ -929,17 +893,17 @@ internal sealed class WorkspacePage : PageBase
             actions.Children.Add(closeBtn);
         }
         actions.Children.Add(InspectorToggleButton());
-        _centerBody.Children.Add(Ui.Header(headerLeft, actions));
+        _centerBody.Children.Add(StageTitle(headerLeft, actions));
 
         // 目标 + 门禁摘要卡片
-        var goalLines = Ui.V(6, Ui.Text(t.Goal, null, select: true));
+        var goalLines = Ui.V(8, Ui.Prose(t.Goal, select: true));
         if (t.Gates.Count > 0)
         {
             var gatesRow = Ui.H(6, Ui.Caption("硬门禁：", wrap: false));
             foreach (var g in t.Gates) gatesRow.Children.Add(Ui.Badge(g, Tone.Neutral));
             goalLines.Children.Add(gatesRow);
         }
-        _centerBody.Children.Add(Ui.Card(goalLines, new Thickness(14, 10, 14, 10)));
+        _centerBody.Children.Add(Ui.Card(goalLines, new Thickness(14, 12, 14, 12)));
 
         // 待审批置顶
         var pendingApprovals = t.Approvals.Where(a => a.Status == "pending").ToList();
@@ -982,13 +946,13 @@ internal sealed class WorkspacePage : PageBase
         var actions = Ui.H(6, BuildProjectModeToggle());
         if (!string.IsNullOrEmpty(cwd))
         {
-            var openBtn = new Button { Content = "打开目录" };
+            var openBtn = Ui.SmallButton("打开目录");
             openBtn.Click += (_, _) => Terminal.OpenFolder(cwd!);
             actions.Children.Add(openBtn);
         }
         actions.Children.Add(InspectorToggleButton());
 
-        _centerBody.Children.Add(Ui.Header(
+        _centerBody.Children.Add(StageTitle(
             Ui.V(4,
                 Ui.Text(wsName, "SubtitleTextBlockStyle", wrap: false),
                 Ui.Caption(cwd ?? "工作区路径未在日志中上报")),
@@ -1016,7 +980,7 @@ internal sealed class WorkspacePage : PageBase
         var actions = Ui.H(6, BuildProjectModeToggle());
         if (!string.IsNullOrEmpty(s.Cwd))
         {
-            var openBtn = new Button { Content = "打开目录" };
+            var openBtn = Ui.SmallButton("打开目录");
             openBtn.Click += (_, _) => Terminal.OpenFolder(s.Cwd!);
             actions.Children.Add(openBtn);
         }
@@ -1026,8 +990,8 @@ internal sealed class WorkspacePage : PageBase
         var fullTitle = s.Title is { Length: > 0 } ? s.Title : $"会话 {s.Session}";
         var titleText = Ui.Text(Fmt.FirstLine(fullTitle, 160), "SubtitleTextBlockStyle", wrap: true, maxLines: 2);
         ToolTipService.SetToolTip(titleText, fullTitle);
-        _centerBody.Children.Add(Ui.Header(
-            Ui.V(4,
+        _centerBody.Children.Add(StageTitle(
+            Ui.V(8,
                 Ui.H(8, Ui.VendorPill(s.Vendor, s.Client ?? Fmt.Vendor(s.Vendor)), s.Active ? Ui.Badge("活跃中", Tone.Success) : Ui.Badge("已静默", Tone.Neutral), Ui.Caption(Fmt.RelativeUnix(s.LastAt), wrap: false)),
                 titleText),
             actions));
@@ -1088,7 +1052,7 @@ internal sealed class WorkspacePage : PageBase
 
         var instructionBox = new TextBox
         {
-            PlaceholderText = "给 worker 下达具体指令（可留空直接按任务目标和硬约束执行）…",
+            PlaceholderText = "给 worker 的具体指令，留空就按任务目标和硬约束做…",
             AcceptsReturn = false,
             Text = draft.Instruction,
         };
@@ -1154,7 +1118,7 @@ internal sealed class WorkspacePage : PageBase
             }
         };
 
-        var routeLink = new HyperlinkButton { Content = "调整档位", Padding = new Thickness(4, 0, 4, 0), FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+        var routeLink = Ui.SmallLink("调整档位");
         routeLink.Click += (_, _) => Nav.Push(new ModelRoutesPage());
 
         var topRow = new Grid { ColumnSpacing = 8 };
@@ -1178,14 +1142,14 @@ internal sealed class WorkspacePage : PageBase
         if (!string.IsNullOrEmpty(_flowError))
         {
             _inspectorBody.Children.Add(Ui.SectionHeader("信息流状态", "出错"));
-            _inspectorBody.Children.Add(Ui.Card(Ui.Text(_flowError!, "CaptionSecondary", wrap: true), new Thickness(12, 10, 12, 10)));
+            _inspectorBody.Children.Add(Ui.Card(Ui.Note(_flowError!), new Thickness(14, 12, 14, 12)));
             return;
         }
 
         if (_selectedFlowDetail is { } d)
         {
             var n = d.Node;
-            var clearBtn = new HyperlinkButton { Content = "返回总览", Padding = new Thickness(4, 0, 4, 0), FontSize = 12 };
+            var clearBtn = Ui.SmallLink("返回总览");
             clearBtn.Click += (_, _) =>
             {
                 _selectedFlowNodeId = null;
@@ -1201,10 +1165,10 @@ internal sealed class WorkspacePage : PageBase
             if (n.IsMerge == true) badges.Children.Add(Ui.Badge("Merge", Tone.Success));
             if (n.StaleRejections is > 0) badges.Children.Add(Ui.Badge($"诈尸被拦 ×{n.StaleRejections}", Tone.Critical));
 
-            var titleCard = Ui.V(5, badges, Ui.Strong(n.Label, wrap: true));
+            var titleCard = Ui.V(8, badges, Ui.Strong(n.Label, wrap: true));
             if (!string.IsNullOrWhiteSpace(n.Subtitle))
-                titleCard.Children.Add(Ui.Text(n.Subtitle!, "CaptionSecondary", select: true));
-            _inspectorBody.Children.Add(Ui.Card(titleCard, new Thickness(12, 10, 12, 10)));
+                titleCard.Children.Add(Ui.Note(n.Subtitle!, select: true));
+            _inspectorBody.Children.Add(Ui.Card(titleCard, new Thickness(14, 12, 14, 12)));
 
             // 核心属性（含三时刻 tSpawn -> tFinish -> tAbsorb）
             var facts = new List<(string, string)>();
@@ -1252,8 +1216,8 @@ internal sealed class WorkspacePage : PageBase
             if (d.Gates.Count > 0)
             {
                 _inspectorBody.Children.Add(Ui.SectionHeader("确定性门禁", $"{d.Gates.Count(g => g.Passed)}/{d.Gates.Count}"));
-                _inspectorBody.Children.Add(Ui.Group(d.Gates.Select(g => Ui.Row(Ui.V(3,
-                    Ui.Split(Ui.Strong(g.Command, wrap: false), Ui.Badge(g.Passed ? "通过" : "拦截", g.Passed ? Tone.Success : Tone.Critical)),
+                _inspectorBody.Children.Add(Ui.Group(d.Gates.Select(g => Ui.Row(Ui.V(4,
+                    Ui.Split(Ui.Text(g.Command, null, wrap: false), Ui.Badge(g.Passed ? "通过" : "拦截", g.Passed ? Tone.Success : Tone.Critical)),
                     g.Output is { Length: > 0 } ? Ui.Mono(Fmt.FirstLine(g.Output, 180)) : null)))));
             }
 
@@ -1262,14 +1226,14 @@ internal sealed class WorkspacePage : PageBase
             if (!string.IsNullOrWhiteSpace(textBody))
             {
                 _inspectorBody.Children.Add(Ui.SectionHeader("摘要 / 回报", d.FullTextTruncated ? "已截断" : null));
-                _inspectorBody.Children.Add(Ui.Card(Ui.Text(textBody!, "CaptionSecondary", select: true, maxLines: 14), new Thickness(12, 8, 12, 8)));
+                _inspectorBody.Children.Add(Ui.Card(Ui.Note(textBody!, select: true, maxLines: 14), new Thickness(14, 12, 14, 12)));
             }
 
             // Diff stat
             if (!string.IsNullOrWhiteSpace(d.DiffStat))
             {
                 _inspectorBody.Children.Add(Ui.SectionHeader("改动统计", null));
-                _inspectorBody.Children.Add(Ui.Card(Ui.Mono(d.DiffStat!), new Thickness(10, 8, 10, 8)));
+                _inspectorBody.Children.Add(Ui.Card(Ui.Mono(d.DiffStat!), new Thickness(14, 12, 14, 12)));
             }
 
             // 双向血缘快速跳转（上游 / 下游）
@@ -1322,17 +1286,17 @@ internal sealed class WorkspacePage : PageBase
         }
         else
         {
-            _inspectorBody.Children.Add(Ui.Card(Ui.Caption(_flowLoading ? "正在聚合多厂商日志与 Git 提交树…" : "点选左侧画布上的任意节点查看完整血缘与证据。"), new Thickness(12, 10, 12, 10)));
+            _inspectorBody.Children.Add(Ui.Card(Ui.Note(_flowLoading ? "正在聚合多厂商日志与 Git 提交树…" : "点选左侧画布上的任意节点查看完整血缘与证据。"), new Thickness(14, 12, 14, 12)));
         }
 
         if (_flowControl?.IsListMode == true) return;
         _inspectorBody.Children.Add(Ui.SectionHeader("画布交互速查", null));
-        _inspectorBody.Children.Add(Ui.Card(Ui.V(4,
-            Ui.Caption("• 滚轮缩放 / 左键拖拽平移，按 F 适配全图"),
-            Ui.Caption("• 双击主会话轨或放大即可展开子代理三时刻条"),
-            Ui.Caption("• 点击 ⚡ 波次流束打开 DeepSearch 汇流漏斗"),
-            Ui.Caption("• 点任意文件/Commit 反向追根，点顶部人类节点正向看涟漪"),
-            Ui.Caption("• 数字键 1–4 切换四维透镜，Space 播放时间机回放")), new Thickness(12, 10, 12, 10)));
+        _inspectorBody.Children.Add(Ui.Card(Ui.V(8,
+            Ui.Note("滚轮缩放 / 左键拖拽平移，按 F 适配全图"),
+            Ui.Note("双击主会话轨或放大即可展开子代理三时刻条"),
+            Ui.Note("点击 ⚡ 波次流束打开 DeepSearch 汇流漏斗"),
+            Ui.Note("点任意文件/Commit 反向追根，点顶部人类节点正向看涟漪"),
+            Ui.Note("数字键 1–4 切换四维透镜，Space 播放时间机回放")), new Thickness(14, 12, 14, 12)));
     }
 
     private void AddFlowLineageSection(string title, List<string> ids)
@@ -1342,7 +1306,7 @@ internal sealed class WorkspacePage : PageBase
         {
             var (lbl, kind) = _flowNodeIndex.TryGetValue(id, out var info) ? info : (id, "");
             return Ui.Row(Ui.Split(
-                Ui.V(1, Ui.Text(Fmt.FirstLine(lbl, 46), "CaptionTextBlockStyle", wrap: false), Ui.Text(FlowNodeKindLabel(kind), "CaptionTertiary", wrap: false)),
+                Ui.V(4, Ui.Text(Fmt.FirstLine(lbl, 46), null, wrap: false), Ui.Caption(FlowNodeKindLabel(kind), wrap: false)),
                 Ui.Chevron()), () =>
             {
                 _selectedFlowNodeId = id;
@@ -1422,13 +1386,13 @@ internal sealed class WorkspacePage : PageBase
             _inspectorBody.Children.Add(Ui.SectionHeader("硬约束 (Contracts)", $"{openContracts.Count} 条"));
             if (openContracts.Count == 0)
             {
-                _inspectorBody.Children.Add(Ui.Card(Ui.Caption("暂无硬约束。所有硬约束会在每次跨厂商交接时强制带入，永不裁剪。"), new Thickness(12, 8, 12, 8)));
+                _inspectorBody.Children.Add(Ui.Card(Ui.Note("暂无硬约束。所有硬约束会在每次跨厂商交接时强制带入，永不裁剪。"), new Thickness(14, 12, 14, 12)));
             }
             else
             {
-                _inspectorBody.Children.Add(Ui.Group(openContracts.Select(c => Ui.Row(Ui.V(3,
+                _inspectorBody.Children.Add(Ui.Group(openContracts.Select(c => Ui.Row(Ui.V(4,
                     Ui.Split(Ui.Badge(c.EntryId, Tone.Accent), Ui.Caption(Fmt.Relative(c.CreatedAt), wrap: false)),
-                    Ui.Text(c.Body.Trim(), null, select: true))))));
+                    Ui.Prose(c.Body.Trim(), select: true))))));
             }
 
             // 行内添加硬约束
@@ -1438,7 +1402,8 @@ internal sealed class WorkspacePage : PageBase
                 var contractInput = new TextBox { PlaceholderText = "新增一条硬约束…", FontSize = 12, Text = draft.Contract };
                 _contractInput = contractInput;
                 contractInput.TextChanging += (_, _) => draft.Contract = contractInput.Text;
-                var addContract = new Button { Content = "添加", Padding = new Thickness(8, 4, 8, 4), IsEnabled = !draft.PostingContract };
+                var addContract = Ui.SmallButton("添加");
+                addContract.IsEnabled = !draft.PostingContract;
                 addContract.Click += async (_, _) =>
                 {
                     var body = contractInput.Text;
@@ -1465,18 +1430,18 @@ internal sealed class WorkspacePage : PageBase
             }
 
             // 2. 相关本地软记忆（与硬约束严格分离，新会话派遣时自动附带）
-            var goMem = new HyperlinkButton { Content = "记忆库 →", Padding = new Thickness(4, 0, 4, 0), FontSize = 12 };
+            var goMem = Ui.SmallLink("记忆库 →");
             goMem.Click += (_, _) => App.Instance.Window?.GoTo("memory");
             _inspectorBody.Children.Add(Ui.SectionHeader("相关本地软记忆", _selectedTaskMemories.Count > 0 ? $"{_selectedTaskMemories.Count} 条" : "无命中", goMem));
             if (_selectedTaskMemories.Count == 0)
             {
-                _inspectorBody.Children.Add(Ui.Card(Ui.Caption("工作区记忆库暂无与当前任务匹配的条目（私人区记忆永远不会带入代码派遣）。"), new Thickness(12, 8, 12, 8)));
+                _inspectorBody.Children.Add(Ui.Card(Ui.Note("工作区记忆库暂无与当前任务匹配的条目（私人区记忆永远不会带入代码派遣）。"), new Thickness(14, 12, 14, 12)));
             }
             else
             {
-                _inspectorBody.Children.Add(Ui.Group(_selectedTaskMemories.Select(m => Ui.Row(Ui.V(3,
+                _inspectorBody.Children.Add(Ui.Group(_selectedTaskMemories.Select(m => Ui.Row(Ui.V(4,
                     Ui.Split(Ui.Badge(Fmt.MemoryType(m.Type), Tone.Neutral), Ui.Caption($"信任 {m.TrustScore}", wrap: false)),
-                    Ui.Text(Fmt.FirstLine(m.Summary, 90), "CaptionSecondary", wrap: true)),
+                    Ui.Note(Fmt.FirstLine(m.Summary, 90))),
                     () => App.Instance.Window?.GoTo("memory")))));
             }
 
@@ -1484,9 +1449,9 @@ internal sealed class WorkspacePage : PageBase
             if (t.Sessions.Count > 0)
             {
                 _inspectorBody.Children.Add(Ui.SectionHeader("双层会话游标", $"{t.Sessions.Count} 家"));
-                _inspectorBody.Children.Add(Ui.Group(t.Sessions.Select(s => Ui.Row(Ui.V(3,
+                _inspectorBody.Children.Add(Ui.Group(t.Sessions.Select(s => Ui.Row(Ui.V(4,
                     Ui.Split(Ui.VendorPill(s.Vendor), Ui.Caption(s.BehindBy == 0 ? "已同步" : $"落后 {s.BehindBy} 条", wrap: false)),
-                    Ui.Text(s.NativeSessionId, "CaptionTertiary", wrap: false))))));
+                    Ui.Caption(s.NativeSessionId, wrap: false))))));
             }
 
             // 3. 最新布告板进展/问题
@@ -1494,15 +1459,15 @@ internal sealed class WorkspacePage : PageBase
             if (others.Count > 0)
             {
                 _inspectorBody.Children.Add(Ui.SectionHeader("布告板进展", $"{others.Count} 条"));
-                _inspectorBody.Children.Add(Ui.Group(others.Select(b => Ui.Row(Ui.V(3,
+                _inspectorBody.Children.Add(Ui.Group(others.Select(b => Ui.Row(Ui.V(4,
                     Ui.Split(Ui.Badge(Fmt.BoardKind(b.Kind), b.Kind == "question" ? Tone.Caution : Tone.Neutral), Ui.Caption(Fmt.Relative(b.CreatedAt), wrap: false)),
-                    Ui.Text(Fmt.FirstLine(b.Body, 110), "CaptionSecondary", wrap: true))))));
+                    Ui.Note(Fmt.FirstLine(b.Body, 110)))))));
             }
             return;
         }
 
         // 默认检查器：当前三档位配置速览 + 全局待办
-        var editRoutes = new HyperlinkButton { Content = "配置 →", Padding = new Thickness(4, 0, 4, 0), FontSize = 12 };
+        var editRoutes = Ui.SmallLink("配置 →");
         editRoutes.Click += (_, _) => Nav.Push(new ModelRoutesPage());
         _inspectorBody.Children.Add(Ui.SectionHeader("当前派遣档位", null, editRoutes));
         if (_routes is not null)
@@ -1511,8 +1476,8 @@ internal sealed class WorkspacePage : PageBase
             foreach (var tier in new[] { "quick", "balanced", "deep" })
             {
                 if (!_routes.Routes.TryGetValue(tier, out var r)) continue;
-                rows.Add(Ui.Row(Ui.V(3,
-                    Ui.Split(Ui.Strong(Fmt.TierLabel(tier), wrap: false), Ui.VendorPill(r.Vendor, Fmt.VendorShort(r.Vendor))),
+                rows.Add(Ui.Row(Ui.V(4,
+                    Ui.Split(Ui.Text(Fmt.TierLabel(tier), null, wrap: false), Ui.VendorPill(r.Vendor, Fmt.VendorShort(r.Vendor))),
                     Ui.Caption(Ui.Meta(string.IsNullOrEmpty(r.Model) ? "CLI 默认模型" : r.Model, string.IsNullOrEmpty(r.Effort) ? "默认 effort" : $"effort: {r.Effort}"), wrap: false))));
             }
             if (rows.Count > 0) _inspectorBody.Children.Add(Ui.Group(rows));
@@ -1524,13 +1489,13 @@ internal sealed class WorkspacePage : PageBase
             _inspectorBody.Children.Add(Ui.SectionHeader("需要你", att.Count > 0 ? $"{att.Count} 项" : "已清空"));
             if (att.Count == 0)
             {
-                _inspectorBody.Children.Add(Ui.Card(Ui.WithIcon(Ui.Icon("\uE73E", "IconSuccess", 15), Ui.Caption("目前没有待批审批、追问或失败任务。")), new Thickness(12, 10, 12, 10)));
+                _inspectorBody.Children.Add(Ui.Card(Ui.WithIcon(Ui.Icon("\uE73E", "IconSuccess", 15), Ui.Note("目前没有待批审批、追问或失败任务。")), new Thickness(14, 12, 14, 12)));
             }
             else
             {
-                _inspectorBody.Children.Add(Ui.Group(att.Take(6).Select(a => Ui.Row(Ui.V(3,
+                _inspectorBody.Children.Add(Ui.Group(att.Take(6).Select(a => Ui.Row(Ui.V(4,
                     Ui.Split(Ui.Badge(Fmt.AttentionKind(a.Kind), a.Tone == "critical" ? Tone.Critical : Tone.Caution), Ui.Caption(Fmt.Relative(a.CreatedAt), wrap: false)),
-                    Ui.Text(Fmt.FirstLine(a.Title, 80), "BodyStrongTextBlockStyle", wrap: true),
+                    Ui.Prose(Fmt.FirstLine(a.Title, 80), maxLines: 3),
                     Ui.Caption(a.TaskTitle, wrap: false)),
                     () => Select(SelectionKind.Task, a.TaskId)))));
             }
@@ -1538,7 +1503,7 @@ internal sealed class WorkspacePage : PageBase
         else
         {
             // 总览态右侧显示各家实时额度简卡，避免和中间栏的「需要你」重复
-            var goUsage = new HyperlinkButton { Content = "详情 →", Padding = new Thickness(4, 0, 4, 0), FontSize = 12 };
+            var goUsage = Ui.SmallLink("详情 →");
             goUsage.Click += (_, _) => App.Instance.Window?.GoTo("usage");
             _inspectorBody.Children.Add(Ui.SectionHeader("三端额度速览", null, goUsage));
             var providers = _native?.ProviderQuotas ?? [];
@@ -1547,11 +1512,14 @@ internal sealed class WorkspacePage : PageBase
                 var qRows = providers.Select(p =>
                 {
                     var top = p.Windows.OrderByDescending(w => w.UsedPercent).ThenBy(w => w.Minutes).FirstOrDefault();
-                    return Ui.Row(Ui.V(4,
-                        Ui.Split(Ui.H(6, Ui.VendorDot(p.Vendor, 7), Ui.Strong(Fmt.Vendor(p.Vendor), wrap: false)),
-                            Ui.Caption(top is not null ? $"{top.UsedPercent:0.#}%" : p.Status == "loading" ? "读取中…" : "无读数", wrap: false)),
+                    var reset = Fmt.ResetShort(top?.ResetsAt);
+                    return Ui.Row(Ui.V(8,
+                        Ui.Split(Ui.H(6, Ui.VendorDot(p.Vendor, 7), Ui.Text(Fmt.Vendor(p.Vendor), null, wrap: false)),
+                            Ui.Num(Ui.Caption(top is not null ? $"{top.UsedPercent:0.#}%" : p.Status == "loading" ? "读取中…" : "无读数", wrap: false))),
                         Ui.QuotaBar(top?.UsedPercent ?? 0, p.Vendor, 5),
-                        Ui.Caption(top is not null ? Ui.Meta(UsagePage.QuotaWindowShort(top), string.IsNullOrEmpty(Fmt.ResetShort(top.ResetsAt)) ? null : $"{Fmt.ResetShort(top.ResetsAt)} 重置") : p.Note ?? "暂无读数")));
+                        top is null
+                            ? Ui.Note(p.Note ?? "暂无读数")
+                            : Ui.Split(Ui.Caption(UsagePage.QuotaWindowShort(top), wrap: false), reset == "" ? null : Ui.Num(Ui.Caption($"{reset} 重置", wrap: false)), 8)));
                 });
                 _inspectorBody.Children.Add(Ui.Group(qRows));
             }
@@ -1560,10 +1528,10 @@ internal sealed class WorkspacePage : PageBase
             _inspectorBody.Children.Add(Ui.SectionHeader("记忆与人格", "跨 Agent 共享"));
             _inspectorBody.Children.Add(Ui.Group(
                 Ui.Row(Ui.Split(
-                    Ui.WithIcon(Ui.Icon("\uE82D", "IconAccent", 15), Ui.V(1, Ui.Strong("集中本地记忆库"), Ui.Caption("查看今日新增、全文检索与浅层快照")), 10),
+                    Ui.WithIcon(Ui.Icon("\uE82D", "IconAccent", 15), Ui.V(4, Ui.Text("集中本地记忆库"), Ui.Note("查看今日新增、全文检索与浅层快照")), 10),
                     Ui.Chevron()), () => App.Instance.Window?.GoTo("memory")),
                 Ui.Row(Ui.Split(
-                    Ui.WithIcon(Ui.Icon("\uE77B", "IconAccent", 15), Ui.V(1, Ui.Strong("Agent 人格工作室"), Ui.Caption("为 Claude / Codex / AGY 定制人格并同步")), 10),
+                    Ui.WithIcon(Ui.Icon("\uE77B", "IconAccent", 15), Ui.V(4, Ui.Text("Agent 人格工作室"), Ui.Note("为 Claude / Codex / AGY 定制人格并同步")), 10),
                     Ui.Chevron()), () => App.Instance.Window?.GoTo("personas"))));
         }
     }
@@ -1572,13 +1540,13 @@ internal sealed class WorkspacePage : PageBase
 
     private FrameworkElement DispatchCard(DispatchView d, bool showTask)
     {
-        var headLeft = Ui.H(7,
+        var headLeft = Ui.Line(8, 3,
             Ui.VendorPill(d.Vendor),
             Ui.Strong($"d{d.DispatchId}", wrap: false),
             Ui.Badge(Fmt.DispatchStatus(d.Status), Fmt.DispatchTone(d.Status)),
             Ui.Caption(Ui.Meta(Fmt.Mode(d.Mode), d.Model, d.Effort), wrap: false));
 
-        var duration = new TextBlock { Style = Ui.S("CaptionSecondary"), VerticalAlignment = VerticalAlignment.Center };
+        var duration = Ui.Num(new TextBlock { Style = Ui.S("CaptionSecondary"), VerticalAlignment = VerticalAlignment.Center });
         var started = Fmt.Parse(d.StartedAt);
         if (d.Status is "running" or "pending" && started is not null)
         {
@@ -1591,11 +1559,11 @@ internal sealed class WorkspacePage : PageBase
             duration.Text = Ui.Meta(Fmt.Duration(d.DurationMs), Fmt.Relative(d.EndedAt ?? d.CreatedAt));
         }
 
-        var body = Ui.V(5, Ui.Split(headLeft, duration));
+        var body = Ui.V(4, Ui.Split(headLeft, duration));
         if (showTask) body.Children.Add(Ui.Caption($"任务：{d.TaskTitle}", wrap: false));
 
         var gist = d.Status is "failed" or "unknown" ? Fmt.FirstLine(d.Error ?? d.Summary, 160) : Fmt.FirstLine(d.Summary, 160);
-        if (!string.IsNullOrEmpty(gist)) body.Children.Add(Ui.Text(gist, null, maxLines: 2));
+        if (!string.IsNullOrEmpty(gist)) body.Children.Add(Ui.Prose(gist, maxLines: 2));
 
         var footerLeft = Ui.H(8);
         if (d.Gates.Count > 0)
@@ -1609,7 +1577,7 @@ internal sealed class WorkspacePage : PageBase
         var footerRight = Ui.H(6);
         if (d.Status is "running" or "pending")
         {
-            var stopBtn = new Button { Content = "中止", Padding = new Thickness(8, 2, 8, 2), FontSize = 12 };
+            var stopBtn = Ui.SmallButton("中止");
             stopBtn.Click += async (_, _) =>
             {
                 stopBtn.IsEnabled = false;
@@ -1619,7 +1587,7 @@ internal sealed class WorkspacePage : PageBase
             };
             footerRight.Children.Add(stopBtn);
         }
-        var openDetail = new HyperlinkButton { Content = "查看现场 / Diff ↗", Padding = new Thickness(4, 1, 4, 1), FontSize = 12 };
+        var openDetail = Ui.SmallLink("查看现场 / Diff ↗");
         openDetail.Click += (_, _) => Parts.OpenDispatch(d.DispatchId);
         footerRight.Children.Add(openDetail);
 
@@ -1629,25 +1597,37 @@ internal sealed class WorkspacePage : PageBase
 
     private FrameworkElement SessionRowCard(NativeSessionSummary s)
     {
-        var left = Ui.V(3,
-            Ui.H(7,
+        var left = Ui.V(4,
+            Ui.Line(8, 2,
                 Ui.VendorPill(s.Vendor, s.Client ?? Fmt.VendorShort(s.Vendor)),
                 s.Active ? Ui.Badge("活跃", Tone.Success) : null,
-                Ui.Strong(s.Title ?? $"会话 {s.Session[..Math.Min(8, s.Session.Length)]}", wrap: false)),
+                Ui.Text(s.Title ?? $"会话 {s.Session[..Math.Min(8, s.Session.Length)]}", null, wrap: false)),
             Ui.Caption(s.Client is null ? Ui.Meta(s.Workspace ?? "未标注工作区", s.Model ?? "默认模型", s.Effort, $"{s.Requests:N0} 条调用")
                 : Ui.Meta(s.Workspace, "客户端上报"), wrap: false));
-        var right = Ui.V(2,
-            new TextBlock { Text = s.Client is null ? Fmt.Tokens(s.Tokens) + " tok" : "", Style = Ui.S("CaptionSecondary"), HorizontalAlignment = HorizontalAlignment.Right },
-            new TextBlock { Text = s.Active ? "刚刚活跃" : Fmt.RelativeUnix(s.LastAt), Style = Ui.S("CaptionTertiary"), HorizontalAlignment = HorizontalAlignment.Right });
-        return Ui.Row(Ui.Split(left, Ui.H(10, right, Ui.Chevron())), () => Select(SelectionKind.NativeSession, s.Id));
+        var right = Ui.V(4,
+            Ui.Num(new TextBlock { Text = s.Client is null ? Fmt.Tokens(s.Tokens) + " tok" : "", Style = Ui.S("CaptionSecondary"), HorizontalAlignment = HorizontalAlignment.Right }),
+            Ui.Num(new TextBlock { Text = s.Active ? "刚刚活跃" : Fmt.RelativeUnix(s.LastAt), Style = Ui.S("CaptionSecondary"), HorizontalAlignment = HorizontalAlignment.Right }));
+        return Ui.Row(Ui.Split(left, Ui.H(12, right, Ui.Chevron()), 24), () => Select(SelectionKind.NativeSession, s.Id));
     }
 
     private static FrameworkElement SidebarHeader(string title, UIElement? right)
     {
-        var g = Ui.Split(new TextBlock { Text = title, Style = Ui.S("CaptionTertiary"), FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center }, right, 6);
-        g.Margin = new Thickness(8, 12, 6, 4);
+        var g = Ui.Split(new TextBlock { Text = title, Style = Ui.S("CaptionSecondary"), FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center }, right, 6);
+        g.Margin = new Thickness(8, 20, 6, 4);
         return g;
     }
+
+    /// <summary>各种页头：标题和下面第一块内容之间多留一点</summary>
+    private static Grid StageTitle(UIElement left, FrameworkElement right)
+    {
+        var g = Ui.Header(left, right);
+        g.Margin = new Thickness(0, 0, 0, 8);
+        return g;
+    }
+
+    /// <summary>侧栏里的一项：圆点或图标，右边一行名字、一行说明</summary>
+    private static Grid SidebarText(FrameworkElement mark, string title, string subtitle) =>
+        Ui.WithIcon(mark, Ui.V(2, Ui.Text(title, null, wrap: false), Ui.Caption(subtitle, wrap: false)), 8);
 
     private static Button SidebarItem(string glyph, string title, string subtitle, Tone badgeTone, bool selected, Action onClick)
     {
@@ -1655,7 +1635,7 @@ internal sealed class WorkspacePage : PageBase
         {
             Style = Ui.S(selected ? "SidebarItemSelectedStyle" : "SidebarItemButtonStyle"),
             Content = Ui.Split(
-                Ui.WithIcon(Ui.Icon(glyph, "IconSecondary", 14), Ui.V(1, Ui.Strong(title, wrap: false), Ui.Text(subtitle, "CaptionTertiary", wrap: false)), 8),
+                SidebarText(Ui.Icon(glyph, "IconSecondary", 14), title, subtitle),
                 badgeTone == Tone.Critical ? Ui.Dot(Tone.Critical, 7) : null),
         };
         b.Click += (_, _) => onClick();
@@ -1667,7 +1647,7 @@ internal sealed class WorkspacePage : PageBase
         var b = new Button
         {
             Style = Ui.S(selected ? "SidebarItemSelectedStyle" : "SidebarItemButtonStyle"),
-            Content = Ui.WithIcon(Ui.Dot(dotTone, 7), Ui.V(1, Ui.Strong(title, wrap: false), Ui.Text(subtitle, "CaptionTertiary", wrap: false)), 8),
+            Content = SidebarText(Ui.Dot(dotTone, 7), title, subtitle),
         };
         b.Click += (_, _) => onClick();
         return b;

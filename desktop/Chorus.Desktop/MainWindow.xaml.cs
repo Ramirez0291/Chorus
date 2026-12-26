@@ -161,12 +161,13 @@ public sealed partial class MainWindow : Window
     private void UpdateResponsiveChrome(double width)
     {
         if (width <= 0) return;
-        var narrowTitle = width < 960;
+        // 系统把文字放大时，同样宽度放得下的字更少，分界线跟着放大
+        var narrowTitle = width < Ui.Wide(960);
         StatusText.MaxWidth = narrowTitle ? 80 : 150;
         foreach (var b in _tabs.Values)
             b.Padding = narrowTitle ? new Thickness(8, 5, 8, 5) : new Thickness(11, 5, 11, 5);
 
-        var compactStatus = width < 920;
+        var compactStatus = width < Ui.Wide(920);
         if (compactStatus != _compactStatusBar)
         {
             _compactStatusBar = compactStatus;
@@ -226,9 +227,7 @@ public sealed partial class MainWindow : Window
         }
         var normalized = NormalizeTab(tag);
         foreach (var (t, b) in _tabs) b.Style = Ui.S(t == normalized ? "TabButtonSelectedStyle" : "TabButtonStyle");
-        SettingsButton.Style = Ui.S("ToolButtonStyle");
-        if (normalized == "settings") SettingsButton.Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SelectedSurfaceBrush"];
-        else SettingsButton.ClearValue(Control.BackgroundProperty);
+        SettingsButton.Style = Ui.S(normalized == "settings" ? "ToolButtonSelectedStyle" : "ToolButtonStyle");
         Navigator.Reset(RootPage(normalized));
     }
 
@@ -321,14 +320,8 @@ public sealed partial class MainWindow : Window
                 if (bar is FrameworkElement fe) fe.Width = compact ? 24 : 38;
                 chipContent.Children.Add(bar);
 
-                var pctText = new TextBlock
-                {
-                    Text = $"{top.UsedPercent:0}%",
-                    Style = Ui.S(top.UsedPercent >= 85 ? "ErrorText" : "CaptionTextBlockStyle"),
-                    VerticalAlignment = VerticalAlignment.Center,
-                };
-                if (top.UsedPercent is >= 65 and < 85)
-                    pctText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["QuotaWarnBrush"];
+                var pctText = Ui.Num(Ui.Text($"{top.UsedPercent:0}%", top.UsedPercent >= 85 ? "ErrorText" : top.UsedPercent >= 65 ? "CaptionWarn" : "CaptionTextBlockStyle", wrap: false));
+                pctText.VerticalAlignment = VerticalAlignment.Center;
                 chipContent.Children.Add(pctText);
 
                 if (!compact)
@@ -336,12 +329,12 @@ public sealed partial class MainWindow : Window
                     var reset = Fmt.ResetShort(top.ResetsAt);
                     if (!string.IsNullOrEmpty(reset))
                     {
-                        chipContent.Children.Add(new TextBlock
+                        chipContent.Children.Add(Ui.Num(new TextBlock
                         {
                             Text = reset,
-                            Style = Ui.S("CaptionTertiary"),
+                            Style = Ui.S("CaptionSecondary"),
                             VerticalAlignment = VerticalAlignment.Center,
-                        });
+                        }));
                     }
                 }
             }
@@ -350,7 +343,7 @@ public sealed partial class MainWindow : Window
                 chipContent.Children.Add(new TextBlock
                 {
                     Text = p.Status == "loading" ? "…" : "—",
-                    Style = Ui.S("CaptionTertiary"),
+                    Style = Ui.S("CaptionSecondary"),
                     VerticalAlignment = VerticalAlignment.Center,
                 });
             }
@@ -447,6 +440,8 @@ public sealed partial class MainWindow : Window
                 StatusText.Text = svc.Ready?.IsDefaultHome == true ? "已连接" : Path.GetFileName(Path.TrimEndingDirectorySeparator(svc.Home));
                 ToolTipService.SetToolTip(StatusButton, $"已连接 Chorus · 数据目录 {svc.Home}");
                 LinkBar.IsOpen = false;
+                // InfoBar 关着时外边距还占地方，整个收起来
+                LinkBar.Visibility = Visibility.Collapsed;
                 break;
             case LinkState.Starting:
                 StatusDot.Style = Ui.S("DotNeutral");
@@ -463,6 +458,7 @@ public sealed partial class MainWindow : Window
                 var retry = new Button { Content = "重试" };
                 retry.Click += (_, _) => svc.Restart();
                 LinkBar.ActionButton = retry;
+                LinkBar.Visibility = Visibility.Visible;
                 LinkBar.IsOpen = true;
                 break;
         }

@@ -103,7 +103,7 @@ internal sealed partial class HistoryPage
             Begin();
             var retry = new Button { Content = "重新加载" };
             retry.Click += (_,_) => _ = Refresh(force:true);
-            Add(Ui.Card(Ui.V(8, Ui.Strong("暂时无法读取本机会话"), Ui.Caption(ex.Message), retry)));
+            Add(Ui.Card(Ui.V(8, Ui.Strong("暂时无法读取本机会话"), Ui.Note(ex.Message), retry)));
         }
         finally { if (request == _weekRequest) _pendingKey = null; }
     }
@@ -120,13 +120,13 @@ internal sealed partial class HistoryPage
             _loadedWeek = null;
             _ = Refresh(force:true);
         });
-        var dateLabel = Ui.Caption($"{dates[0]:M 月 d 日} — {dates[^1]:M 月 d 日}    ·    {data.Projects.Count} 个项目");
+        var dateLabel = Ui.Caption(Ui.Meta($"{dates[0]:M 月 d 日} — {dates[^1]:M 月 d 日}", $"{data.Projects.Count} 个项目"));
         if (data.Projects.Count == 0)
         {
             Add(Ui.H(12,range,dateLabel));
             var setup = new Button { Content = "连接 Agent" };
             setup.Click += (_,_) => App.Instance.Window!.GoTo("personas");
-            Add(Ui.Card(Ui.V(10,Ui.Strong("这段时间没有找到记录"),Ui.Caption("可以换个时间范围。部分客户端需要连接后主动上报，才能在这里看到进展。"),setup)));
+            Add(Ui.Card(Ui.V(10,Ui.Strong("这段时间没有找到记录"),Ui.Note("可以换个时间范围。部分客户端需要连接后主动上报，才能在这里看到进展。"),setup)));
             return;
         }
         var p = data.Projects.FirstOrDefault(x => x.Id == _project) ?? data.Projects[0];
@@ -163,14 +163,15 @@ internal sealed partial class HistoryPage
         if (p.Digest is { } digest) RenderDigest(digest);
         var actors = p.Days.SelectMany(d => d.Actors.Keys).Distinct().OrderByDescending(a => p.Days.Sum(d => d.Actors.GetValueOrDefault(a))).ToList();
         var peak = p.Days.Max(d => d.Actors.Values.DefaultIfEmpty(0).Max());
-        var grid = new Grid { ColumnSpacing = 5, Margin = new Thickness(0,8,0,0) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(132) });
+        var grid = new Grid { ColumnSpacing = 5 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Wide(132)) });
         var labels = Ui.V(4,Ui.Caption("活动记录"));
-        labels.Children[0].SetValue(FrameworkElement.HeightProperty,32d);
+        var cellHeight = Ui.Wide(32);
+        labels.Children[0].SetValue(FrameworkElement.HeightProperty,cellHeight);
         foreach (var actor in actors)
         {
             var name = Ui.H(7,Ui.VendorDot(actor,8),Ui.Caption(Fmt.Vendor(actor),false));
-            name.Height = 32;
+            name.Height = cellHeight;
             labels.Children.Add(name);
         }
         labels.VerticalAlignment = VerticalAlignment.Center;
@@ -183,15 +184,15 @@ internal sealed partial class HistoryPage
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             var title = Ui.Caption(date.Date == DateTime.Today ? "今天" : date.ToString("M/d"));
             title.HorizontalAlignment = HorizontalAlignment.Center;
-            title.Height = 32;
+            title.Height = cellHeight;
             var col = Ui.V(4,title);
             foreach (var actor in actors)
             {
                 var n = day.Actors.GetValueOrDefault(actor);
-                var cell = new Grid { Height = 32 };
+                var cell = new Grid { Height = cellHeight };
                 cell.Children.Add(new Rectangle { Style = Ui.S(Ui.VendorStripeKey(actor)), RadiusX=5,RadiusY=5,
                     Opacity = n == 0 ? 0.04 : 0.12 + 0.32 * Math.Log(1+n)/Math.Log(1+peak) });
-                var amount = Ui.Text(n == 0 ? "·" : n.ToString("N0"));
+                var amount = Ui.Num(Ui.Text(n == 0 ? "·" : n.ToString("N0")));
                 amount.HorizontalAlignment = HorizontalAlignment.Center;
                 amount.VerticalAlignment = VerticalAlignment.Center;
                 cell.Children.Add(amount);
@@ -207,7 +208,7 @@ internal sealed partial class HistoryPage
             Grid.SetColumn(button,i+1);
             grid.Children.Add(button);
         }
-        Add(Ui.Card(Ui.V(4,grid,Ui.Caption("选择日期查看摘录。颜色越深，记录越多。")),new Thickness(14,4,14,12)));
+        Add(Ui.Card(Ui.V(8,grid,Ui.Caption("选择日期查看摘录。颜色越深，记录越多。")),new Thickness(14,8,14,12)));
         var selected = p.Days[_day];
         Add(Ui.SectionHeader(dates[_day].ToString("M 月 d 日"),Ui.Meta($"{selected.Count} 条记录",
             selected.Files > 0 ? $"{selected.Files} 个文件有编辑记录" : null, selected.Count > selected.Events.Count ? $"摘录 {selected.Events.Count} 条" : null)));
@@ -228,7 +229,7 @@ internal sealed partial class HistoryPage
         else Add(Ui.Group(digest.Contributors.Select(c =>
         {
             var files = c.Files > 1 || (c.Files > 0 && c.Sample.Kind is not ("edit" or "reported"))
-                ? $"{(c.Reported ? "上报" : "编辑")} {c.Files} 个文件    {string.Join(" · ",c.Paths)}{(c.Files > c.Paths.Count ? " …" : "")}"
+                ? $"{(c.Reported ? "上报" : "编辑")} {c.Files} 个文件：{string.Join("、",c.Paths)}{(c.Files > c.Paths.Count ? " …" : "")}"
                 : null;
             return WeekRow(c.Sample,true,files);
         })));
@@ -249,10 +250,10 @@ internal sealed partial class HistoryPage
             "approval" => "申请审批", "approved" => "已批准", "denied" => "已拒绝",
             "question" => "追问", "milestone" => "进展", "contract" => "任务规则", "artifact_ref" => "成果", _ => "记录",
         };
-        var head = Ui.H(10,Ui.Caption(LocalTime(item.At).ToString(includeDate ? "M/d HH:mm" : "HH:mm")),
-            Ui.VendorPill(item.Actor),Ui.Caption(item.Via is string via ? $"向 {Fmt.Vendor(via)} 提出请求" : Ui.Meta(item.Role,label)));
-        var content = Ui.V(5,head,Ui.Text(item.Text,select:item.TaskId is null && item.Ref is null,maxLines:includeDate ? 2 : 3),
-            detail is null ? null : Ui.Text(detail,"CaptionSecondary",maxLines:2));
+        var content = LogRow(LocalTime(item.At).ToString(includeDate ? "M/d HH:mm" : "HH:mm"),
+            Ui.V(4,Ui.VendorPill(item.Actor),Ui.Caption(item.Via is string via ? $"向 {Fmt.Vendor(via)} 提出请求" : Ui.Meta(item.Role,label))),
+            Ui.V(4,Ui.Prose(item.Text,select:item.TaskId is null && item.Ref is null,maxLines:includeDate ? 2 : 3),
+                detail is null ? null : Ui.Note(detail,maxLines:2)));
         if (item.Ref is string reference)
         {
             return Ui.Row(Ui.Split(content,Ui.Chevron()), async () =>
@@ -265,7 +266,7 @@ internal sealed partial class HistoryPage
                     if (!IsLoaded || _tab != "week") return;
                     var dialog = new ContentDialog {
                         Title = Ui.Meta(Fmt.Vendor(item.Actor),LocalTime(item.At).ToString("M 月 d 日 HH:mm"),label),
-                        Content = new ScrollViewer { Content = Ui.Text(original,select:true),MaxHeight = 400 },
+                        Content = new ScrollViewer { Content = Ui.Prose(original,select:true),MaxHeight = 400 },
                         XamlRoot = XamlRoot, CloseButtonText = "关闭"
                     };
                     await dialog.ShowAsync();

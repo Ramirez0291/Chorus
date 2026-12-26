@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Chorus.Desktop.Models;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -10,21 +11,70 @@ using Windows.ApplicationModel.DataTransfer;
 namespace Chorus.Desktop;
 
 // 页面都用代码拼：这里是拼界面用的小积木。颜色一律走 App.xaml 里带 ThemeResource 的样式，换主题时自动跟着变。
+//
+// 排版的几条规矩（改界面时照着来）：
+// - 字号只有三档：12 说明、14 正文、20 标题。分组标题也是 14，靠加粗和上下留白（上 28、下 8）认出来。
+// - 会折成几行的字用 Prose / Note：行高放宽，一行最多 40 个汉字。只占一行的用 Text / Caption。
+// - 先用留白分组，不画线：组内 4，行与行 24，组与组 28。
+// - 会变的数字用等宽数字（Num），跳动时旁边的字不跟着动。
 internal static class Ui
 {
     public static Style S(string key) => (Style)Application.Current.Resources[key];
+
+    /// <summary>用户在 Windows 里调的文字大小（设置 → 辅助功能 → 文本大小），1 到 2.25</summary>
+    private static readonly double TextScale = ReadTextScale();
+
+    private static double ReadTextScale()
+    {
+        try
+        {
+            return Math.Clamp(new Windows.UI.ViewManagement.UISettings().TextScaleFactor, 1, 2.25);
+        }
+        catch
+        {
+            return 1;
+        }
+    }
+
+    /// <summary>装文字的固定宽度：字放大了，格子跟着放大，不然会被截断</summary>
+    public static double Wide(double px) => px * TextScale;
+
+    /// <summary>「12 条」这种数字和单位之间换成不换行空格，折行时不拆开</summary>
+    private static string KeepUnits(string text) => Regex.Replace(text, @"(?<=\d) (?=[\u4e00-\u9fff])", "\u00A0");
 
     public static TextBlock Text(string text, string? style = null, bool wrap = true, bool select = false, int maxLines = 0)
     {
         var t = new TextBlock
         {
-            Text = text,
+            // 能选中复制的字保持原样，免得复制出去带着特殊空格
+            Text = select ? text : KeepUnits(text),
             TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
             TextTrimming = wrap && maxLines == 0 ? TextTrimming.None : TextTrimming.CharacterEllipsis,
             IsTextSelectionEnabled = select,
         };
         if (style is not null) t.Style = S(style);
         if (maxLines > 0) t.MaxLines = maxLines;
+        return t;
+    }
+
+    /// <summary>要坐下来读的正文：行高 24，一行最多 40 个汉字</summary>
+    public static TextBlock Prose(string text, bool select = false, int maxLines = 0) => Reading(Text(text, "BodyTextBlockStyle", select: select, maxLines: maxLines), 560, 24);
+
+    /// <summary>会折成几行的小字说明：行高 20，一行最多 40 个汉字</summary>
+    public static TextBlock Note(string text, bool select = false, int maxLines = 0) => Reading(Text(text, "CaptionSecondary", select: select, maxLines: maxLines), 480, 20);
+
+    private static TextBlock Reading(TextBlock t, double width, double lineHeight)
+    {
+        t.MaxWidth = Wide(width);
+        t.LineHeight = Wide(lineHeight);
+        t.HorizontalAlignment = HorizontalAlignment.Left;
+        return t;
+    }
+
+    /// <summary>会变的数字：每个数字一样宽，跳动时旁边的字不跟着动</summary>
+    public static TextBlock Num(TextBlock t)
+    {
+        Typography.SetNumeralAlignment(t, FontNumeralAlignment.Tabular);
         return t;
     }
 
@@ -36,24 +86,27 @@ internal static class Ui
         return t;
     }
 
+    /// <summary>分组标题：离上面的内容远（28），离自己管的内容近（8）。所在的 StackPanel 间距都是 8，所以这里只补上面的 20</summary>
     public static FrameworkElement SectionHeader(string text, string? note = null, UIElement? right = null)
     {
-        var row = H(8, Text(text, "BodyStrongTextBlockStyle", wrap: false));
-        if (note is not null) row.Children.Add(new TextBlock { Text = note, Style = S("CaptionSecondary"), VerticalAlignment = VerticalAlignment.Center });
-        var g = Split(row, right);
-        g.Margin = new Thickness(2, 14, 2, 2);
+        var title = Strong(text, wrap: false);
+        FrameworkElement left = title;
+        if (note is not null)
+        {
+            var small = Caption(note, wrap: false);
+            ToolTipService.SetToolTip(small, note);
+            left = Line(8, 1, title, small);
+        }
+        var g = Split(left, right);
+        g.Margin = new Thickness(0, 20, 0, 0);
         return g;
     }
 
-    /// <summary>一张卡片里放多行，行间细线分隔</summary>
+    /// <summary>一张卡片里放多行，靠行间留白分开</summary>
     public static Border Group(IEnumerable<UIElement> rows)
     {
         var panel = new StackPanel();
-        foreach (var r in rows)
-        {
-            if (panel.Children.Count > 0) panel.Children.Add(new Rectangle { Style = S("Divider") });
-            panel.Children.Add(r);
-        }
+        foreach (var r in rows) panel.Children.Add(r);
         return new Border { Style = S("GroupStyle"), Child = panel };
     }
 
@@ -65,7 +118,7 @@ internal static class Ui
         FrameworkElement row;
         if (onClick is null)
         {
-            row = new Border { Padding = new Thickness(14, 10, 14, 10), Child = content };
+            row = new Border { Padding = new Thickness(14, 12, 14, 12), Child = content };
         }
         else
         {
@@ -77,25 +130,17 @@ internal static class Ui
         return row;
     }
 
-    /// <summary>一排数字：一张卡片里横向排开，竖线分隔</summary>
+    /// <summary>一排数字：一张卡片里横向排开</summary>
     public static Border StatStrip(params (string Label, string Value, string? Note, Tone? Tone)[] items)
     {
         var g = new Grid();
         var col = 0;
         foreach (var (label, value, note, tone) in items)
         {
-            if (col > 0)
-            {
-                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
-                var line = new Rectangle { Style = S("Divider"), Height = double.NaN, Width = 1, Margin = new Thickness(0, 10, 0, 10) };
-                Grid.SetColumn(line, col++);
-                g.Children.Add(line);
-            }
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var head = H(6, Text(label, "CaptionSecondary", wrap: false));
-            if (tone is not null) head.Children.Insert(0, Dot(tone.Value, 6));
-            var cell = V(2, head, new TextBlock { Text = value, FontSize = 18, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap });
-            cell.Padding = new Thickness(14, 9, 10, 9);
+            var head = Line(6, 1, tone is null ? null : Dot(tone.Value, 6), Text(label, "CaptionSecondary", wrap: false));
+            var cell = V(4, head, Num(Text(value, "SubtitleTextBlockStyle", wrap: false)));
+            cell.Padding = new Thickness(14, 12, 10, 12);
             if (note is not null) ToolTipService.SetToolTip(cell, note);
             Grid.SetColumn(cell, col++);
             g.Children.Add(cell);
@@ -130,6 +175,21 @@ internal static class Ui
             if (c is not null) p.Children.Add(c);
         }
         return p;
+    }
+
+    /// <summary>一行排开。放不下时只缩短第 flex 项（末尾变成 …），其余保持完整；第一项从左边起，不会被撑开</summary>
+    public static Grid Line(double spacing, int flex, params UIElement?[] children)
+    {
+        var g = new Grid { ColumnSpacing = spacing, HorizontalAlignment = HorizontalAlignment.Left };
+        for (var i = 0; i < children.Length; i++)
+        {
+            if (children[i] is not FrameworkElement c) continue;
+            if (c.VerticalAlignment == VerticalAlignment.Stretch) c.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(c, g.ColumnDefinitions.Count);
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = i == flex ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+            g.Children.Add(c);
+        }
+        return g;
     }
 
     public static StackPanel V(double spacing, params UIElement?[] children)
@@ -230,6 +290,7 @@ internal static class Ui
         return new Border
         {
             Style = S("Badge" + ToneName(tone)),
+            HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center,
             Child = H(6, Dot(tone, 6), label),
         };
@@ -263,17 +324,17 @@ internal static class Ui
 
     public static Button CopyButton(string command, string label = "复制")
     {
-        var content = H(6, Icon("", null, 14), new TextBlock { Text = label });
-        var b = new Button { Content = content, VerticalAlignment = VerticalAlignment.Center };
+        var content = H(5, Icon("", null, 12), new TextBlock { Text = label });
+        var b = SmallButton(content);
         ToolTipService.SetToolTip(b, "复制命令，到终端里粘贴执行");
         b.Click += (_, _) =>
         {
             Copy(command);
-            b.Content = H(6, Icon("", "IconSuccess", 14), new TextBlock { Text = "已复制" });
+            b.Content = H(5, Icon("", "IconSuccess", 12), new TextBlock { Text = "已复制" });
             var timer = b.DispatcherQueue.CreateTimer();
             timer.Interval = TimeSpan.FromSeconds(1.6);
             timer.IsRepeating = false;
-            timer.Tick += (_, _) => b.Content = H(6, Icon("", null, 14), new TextBlock { Text = label });
+            timer.Tick += (_, _) => b.Content = H(5, Icon("", null, 12), new TextBlock { Text = label });
             timer.Start();
         };
         return b;
@@ -293,14 +354,14 @@ internal static class Ui
     /// <summary>一条终端命令：说明、命令原文、复制按钮。面板自己从不执行它</summary>
     public static FrameworkElement CommandRow(CommandAction a)
     {
-        var head = V(2, Text(a.Label, "BodyStrongTextBlockStyle"));
-        if (!string.IsNullOrEmpty(a.Hint)) head.Children.Add(Text(a.Hint!, "CaptionSecondary"));
-        return V(6, Split(head, CopyButton(a.Command)), Code(a.Command));
+        var head = V(4, Text(a.Label, "BodyStrongTextBlockStyle"));
+        if (!string.IsNullOrEmpty(a.Hint)) head.Children.Add(Note(a.Hint!));
+        return V(8, Split(head, CopyButton(a.Command)), Code(a.Command));
     }
 
     public static StackPanel CommandList(IEnumerable<CommandAction> actions)
     {
-        var p = V(14);
+        var p = V(24);
         foreach (var a in actions) p.Children.Add(CommandRow(a));
         return p;
     }
@@ -323,8 +384,8 @@ internal static class Ui
     /// <summary>两列的「名称 — 值」表</summary>
     public static Grid KeyValues(IEnumerable<(string Key, string Value)> pairs, double keyWidth = 96)
     {
-        var g = new Grid { ColumnSpacing = 12, RowSpacing = 6 };
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(keyWidth) });
+        var g = new Grid { ColumnSpacing = 12, RowSpacing = 8 };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Wide(keyWidth)) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var row = 0;
         foreach (var (k, v) in pairs)
@@ -344,8 +405,8 @@ internal static class Ui
 
     public static FrameworkElement Empty(string glyph, string text, string? sub = null)
     {
-        var body = V(2, Text(text, "BodyStrongTextBlockStyle"));
-        if (sub is not null) body.Children.Add(Text(sub, "SecondaryText"));
+        var body = V(4, Text(text, "BodyStrongTextBlockStyle"));
+        if (sub is not null) body.Children.Add(Note(sub));
         return Card(WithIcon(Icon(glyph, "IconSecondary", 20), body), new Thickness(16, 14, 16, 14));
     }
 
@@ -354,7 +415,7 @@ internal static class Ui
     {
         var big = new TextBlock { Text = value, Style = S("SubtitleTextBlockStyle") };
         var v = V(2, Text(label, "CaptionSecondary"), big);
-        if (sub is not null) v.Children.Add(Text(sub, "CaptionTertiary"));
+        if (sub is not null) v.Children.Add(Text(sub, "CaptionSecondary"));
         if (tone is not null) v.Children.Insert(0, Dot(tone.Value, 6));
         return Card(v, new Thickness(14, 10, 14, 10));
     }
@@ -419,6 +480,7 @@ internal static class Ui
         return new Border
         {
             Style = S(suffix == "Accent" ? "BadgeAccent" : "Pill" + suffix),
+            HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center,
             Child = H(5, VendorDot(vendor, 6), text),
         };
@@ -461,6 +523,44 @@ internal static class Ui
 
     public static TextBlock Caption(string text, bool wrap = true) => Text(text, "CaptionSecondary", wrap);
 
-    /// <summary>「d12 · Codex · 写」这种一行元信息</summary>
-    public static string Meta(params string?[] parts) => string.Join(" · ", parts.Where(p => !string.IsNullOrEmpty(p)));
+    /// <summary>页面顶上的结果提示。没打开时整个收起来：InfoBar 关着，前后的间距也还占着地方</summary>
+    public static InfoBar Banner()
+    {
+        var bar = new InfoBar { IsOpen = false, IsClosable = true, Visibility = Visibility.Collapsed };
+        bar.RegisterPropertyChangedCallback(InfoBar.IsOpenProperty, (_, _) => bar.Visibility = bar.IsOpen ? Visibility.Visible : Visibility.Collapsed);
+        return bar;
+    }
+
+    /// <summary>页面里的二级标签。整条往左挪 12（标签自带的内边距），第一个标签的字就和下面卡片的左边对齐</summary>
+    public static SelectorBar Tabs(IEnumerable<(string Label, string Tag)> tabs, string current, Action<string> changed)
+    {
+        var bar = new SelectorBar { Margin = new Thickness(-12, 0, 0, 0) };
+        foreach (var (label, tag) in tabs)
+        {
+            var item = new SelectorBarItem { Text = label, Tag = tag };
+            bar.Items.Add(item);
+            if (tag == current) bar.SelectedItem = item;
+        }
+        bar.SelectionChanged += (s, _) =>
+        {
+            if (s.SelectedItem?.Tag is string tag) changed(tag);
+        };
+        return bar;
+    }
+
+    /// <summary>一行里最后那排按钮：和上面的字之间留 12</summary>
+    public static T Actions<T>(T row) where T : FrameworkElement
+    {
+        row.Margin = new Thickness(0, 8, 0, 0);
+        return row;
+    }
+
+    /// <summary>行内和分组标题旁边的小按钮</summary>
+    public static Button SmallButton(object content, bool accent = false) => new() { Content = content, Style = S(accent ? "SmallAccentButtonStyle" : "SmallButtonStyle") };
+
+    /// <summary>分组标题右边、行尾的小链接</summary>
+    public static HyperlinkButton SmallLink(string text) => new() { Content = text, Style = S("SmallLinkStyle") };
+
+    /// <summary>「d12 · Codex · 写」这种一行元信息。折行时「·」留在上一行末尾</summary>
+    public static string Meta(params string?[] parts) => string.Join("\u00A0· ", parts.Where(p => !string.IsNullOrEmpty(p)));
 }

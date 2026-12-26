@@ -19,7 +19,7 @@ internal sealed class DispatchDetailPage(long dispatchId) : PageBase($"d{dispatc
         SetSubtitle(d.TaskTitle);
 
         var tone = Fmt.DispatchTone(d.Status);
-        var openTask = new HyperlinkButton { Content = "打开任务" };
+        var openTask = Ui.SmallLink("打开任务");
         openTask.Click += (_, _) => Parts.OpenTask(d.TaskId);
         var statusLine = Ui.H(8, Ui.Badge(Fmt.DispatchStatus(d.Status), tone));
         if (!d.IsActive && d.Status is "running" or "pending") statusLine.Children.Add(Ui.Badge("已被替换", Tone.Neutral));
@@ -34,7 +34,7 @@ internal sealed class DispatchDetailPage(long dispatchId) : PageBase($"d{dispatc
         if (d.EndedAt is not null) facts.Add(("结束", Fmt.Clock(d.EndedAt)));
         var durationText = Fmt.Duration(d.DurationMs);
         facts.Add(("耗时", durationText + (v.TimeoutMs is long tm ? $"（超时上限 {Fmt.Duration(tm)}）" : "")));
-        if (d.Model is not null) facts.Add(("模型", d.Model));
+        if (d.Model is not null || d.Effort is not null) facts.Add(("模型", Ui.Meta(d.Model ?? "默认模型", d.Effort)));
         if (d.Usage is not null)
         {
             var u = d.Usage;
@@ -47,7 +47,6 @@ internal sealed class DispatchDetailPage(long dispatchId) : PageBase($"d{dispatc
             var resumed = d.Resumed switch { true => "，确实续上了", false => "，但没能续上", _ => "" };
             facts.Add(("交接包", $"{mode}{resumed} · {h.IncludedEntries} 条 · 约 {Fmt.Tokens(h.EstimatedTokens)} tokens" + (h.DroppedEntries > 0 ? $" · 因预算省略 {h.DroppedEntries} 条" : "")));
         }
-        if (d.Model is not null || d.Effort is not null) facts.Add(("派遣配置", Ui.Meta(d.Model ?? "默认模型", d.Effort)));
         if (d.WorktreePath is not null) facts.Add(("worktree", d.WorktreePath));
         if (d.Branch is not null) facts.Add(("分支", d.Branch));
         if (d.Commit is not null) facts.Add(("提交", d.Commit));
@@ -56,12 +55,12 @@ internal sealed class DispatchDetailPage(long dispatchId) : PageBase($"d{dispatc
         if (!string.IsNullOrWhiteSpace(d.Summary))
         {
             Add(Ui.SectionHeader("结论"));
-            Add(Ui.Group(Ui.Row(Ui.Text(d.Summary!, null, select: true))));
+            Add(Ui.Group(Ui.Row(Ui.Prose(d.Summary!, select: true))));
         }
         if (!string.IsNullOrWhiteSpace(d.Error))
         {
             Add(Ui.SectionHeader(d.Status == "unknown" ? "为什么结果未知" : "失败原因"));
-            Add(Ui.Group(Ui.Row(Ui.WithIcon(Ui.Icon("", "IconCritical"), Ui.Text(d.Error!, null, select: true)))));
+            Add(Ui.Group(Ui.Row(Ui.WithIcon(Ui.Icon("", "IconCritical"), Ui.Prose(d.Error!, select: true)))));
         }
 
         if (d.Gates.Count > 0)
@@ -73,7 +72,7 @@ internal sealed class DispatchDetailPage(long dispatchId) : PageBase($"d{dispatc
             {
                 var icon = g.Passed ? Ui.Icon("", "IconSuccess") : Ui.Icon("", "IconCritical");
                 var meta = Ui.Meta(g.TimedOut ? "超时" : g.ExitCode is int code ? $"退出码 {code}" : null, g.DurationMs is long ms ? Fmt.Duration(ms) : null);
-                var body = Ui.V(6, Ui.Split(Ui.Mono(g.Command), Ui.Caption(meta, wrap: false)));
+                var body = Ui.V(8, Ui.Split(Ui.Mono(g.Command), Ui.Num(Ui.Caption(meta, wrap: false))));
                 if (!string.IsNullOrEmpty(g.Output)) body.Children.Add(Ui.Expander($"gate:{g.Command}", "输出末尾", Ui.Code(g.Output!), Expanded, defaultOpen: !g.Passed));
                 rows.Add(Ui.Row(Ui.WithIcon(icon, body)));
             }
@@ -95,9 +94,9 @@ internal sealed class DispatchDetailPage(long dispatchId) : PageBase($"d{dispatc
         if (!string.IsNullOrWhiteSpace(v.FinalText))
         {
             var text = v.FinalText!.Length > MaxShownChars ? v.FinalText[..MaxShownChars] : v.FinalText;
-            Add(Ui.Expander("final", "worker 最后一条消息" + (v.FinalTruncated ? "（只显示末尾）" : ""), Ui.Text(text, null, select: true), Expanded));
+            Add(Ui.Expander("final", "worker 最后一条消息" + (v.FinalTruncated ? "（只显示末尾）" : ""), Ui.Prose(text, select: true), Expanded));
         }
-        if (!string.IsNullOrWhiteSpace(v.Instruction)) Add(Ui.Expander("instruction", "派遣时附加的指令", Ui.Text(v.Instruction!, null, select: true), Expanded));
+        if (!string.IsNullOrWhiteSpace(v.Instruction)) Add(Ui.Expander("instruction", "派遣时附加的指令", Ui.Prose(v.Instruction!, select: true), Expanded));
 
         if (v.Approvals.Count > 0)
         {
@@ -124,7 +123,7 @@ internal sealed class DispatchDetailPage(long dispatchId) : PageBase($"d{dispatc
         var started = Fmt.Parse(d.StartedAt);
         if (d.Status is "running" or "pending" && started is not null)
         {
-            Tickers.Add(() => SetSubtitle($"{d.TaskTitle} · 已运行 {Fmt.Duration((long)(DateTimeOffset.Now - started.Value).TotalMilliseconds)}"));
+            Tickers.Add(() => SetSubtitle($"{d.TaskTitle}\u00A0· 已运行 {Fmt.Duration((long)(DateTimeOffset.Now - started.Value).TotalMilliseconds)}"));
         }
     }
 }

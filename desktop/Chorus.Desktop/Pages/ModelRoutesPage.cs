@@ -47,12 +47,7 @@ internal sealed class ModelRoutesPage : PageBase
         HeaderRight.Children.Add(_saveBtn);
         UpdateHeaderVisibility();
 
-        _banner = new InfoBar
-        {
-            IsOpen = false,
-            IsClosable = true,
-            Margin = new Thickness(0, 0, 0, 4),
-        };
+        _banner = Ui.Banner();
         _hydrateTimer.Tick += async (_, _) =>
         {
             if (HasChanges())
@@ -92,7 +87,7 @@ internal sealed class ModelRoutesPage : PageBase
             Add(_banner);
 
             // 1. 顶部常驻三端额度水位条：选模型前先看各家谁更紧
-            var refreshQuotas = new Button { Content = Ui.H(6, Ui.Icon("\uE72C", null, 12), new TextBlock { Text = "刷新额度", FontSize = 12 }), Padding = new Thickness(8, 3, 8, 3) };
+            var refreshQuotas = Ui.SmallButton(Ui.H(5, Ui.Icon("\uE72C", null, 12), new TextBlock { Text = "刷新额度" }));
             refreshQuotas.Click += async (_, _) =>
             {
                 refreshQuotas.IsEnabled = false;
@@ -104,16 +99,12 @@ internal sealed class ModelRoutesPage : PageBase
                 catch { }
                 finally { refreshQuotas.IsEnabled = true; }
             };
-            var quotaHeader = Ui.SectionHeader("各家当前额度水位", "≥65% 标橙 · ≥85% 标红", refreshQuotas);
-            quotaHeader.Margin = new Thickness(2, 4, 2, 2);
-            Add(quotaHeader);
+            Add(Ui.SectionHeader("各家当前额度水位", "≥65% 标橙 · ≥85% 标红", refreshQuotas));
             _quotaHost.Child = UsagePage.ProviderQuotaStrip(recent.ProviderQuotas, compact: true);
             Add(_quotaHost);
 
             // 2. 三档位配置卡片
-            var tierHeader = Ui.SectionHeader("派遣档位配置", "命令行 --tier quick|balanced|deep 或「工作台」直接派活");
-            tierHeader.Margin = new Thickness(2, 10, 2, 2);
-            Add(tierHeader);
+            Add(Ui.SectionHeader("派遣档位配置", "命令行 --tier quick|balanced|deep 或「工作台」直接派活"));
 
             foreach (var (key, label, badge, description, usageHint) in Tiers)
             {
@@ -325,10 +316,10 @@ internal sealed class ModelRoutesPage : PageBase
             UpdateDirtyState();
         };
 
-        var controls = new Grid { ColumnSpacing = 10 };
-        controls.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
+        var controls = new Grid { ColumnSpacing = 12 };
+        controls.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Wide(140)) });
         controls.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        controls.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(136) });
+        controls.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Wide(136)) });
         controls.Children.Add(agent);
         var modelStack = Ui.V(0, modelPicker, customModel);
         Grid.SetColumn(modelStack, 1);
@@ -336,7 +327,7 @@ internal sealed class ModelRoutesPage : PageBase
         Grid.SetColumn(effort, 2);
         controls.Children.Add(effort);
 
-        var titleRow = new Grid { ColumnSpacing = 8 };
+        var titleRow = new Grid { ColumnSpacing = 12 };
         titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var titleLeft = Ui.H(8, Ui.Strong(label, wrap: false), Ui.Badge(tierFlag, Tone.Neutral));
@@ -347,8 +338,7 @@ internal sealed class ModelRoutesPage : PageBase
         titleRow.Children.Add(descText);
         ToolTipService.SetToolTip(titleRow, usageHint);
 
-        var row = new Border { Padding = new Thickness(12, 8, 12, 8), Child = Ui.V(6, titleRow, controls, sampleText) };
-        var card = Ui.Group(row);
+        var card = Ui.Card(Ui.V(12, titleRow, controls, sampleText), new Thickness(14, 12, 14, 12));
         return new TierEditor(card, () => new ModelRoute
         {
             Vendor = UsagePage.Selected(agent),

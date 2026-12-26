@@ -15,7 +15,7 @@ const clean = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f\u202a-\u202e\
 
 const UI = '"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif';
 const MONO = '"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace';
-const HEAD_W = 150, RULER_H = 28, MIN_K = 0.05, MAX_K = 4;
+const HEAD_W = 160, RULER_H = 28, MIN_K = 0.05, MAX_K = 4;
 const AUTO_IN = 1.35, AUTO_OUT = 1.2; // 语义展开带滞回，避免在阈值附近来回跳
 const BRIDGE_MS = 30 * 60e3, BRIDGE_PX = 56, WAVE_SPAN = 380;
 const DIM = 0.14;
@@ -256,7 +256,7 @@ function buildScale(vs) {
       const syn = M.V.get(w.synthesisNodeId);
       for (const t of [syn ? syn.n.at : 0, w.endedAt]) if (t > w.startedAt && set.has(t)) { spans.set(t, Math.min(spans.get(t) ?? Infinity, v.n.at)); break; }
     }
-    const sep = (v) => (v.n.kind === 'session_turn' ? 62 : v.n.kind === 'git_commit' ? 46 : HUMAN.has(v.n.kind) ? 46 : 0);
+    const sep = (v) => (v.n.kind === 'session_turn' ? 62 : v.n.kind === 'git_commit' ? 54 : HUMAN.has(v.n.kind) ? 46 : 0);
     const last = new Map(), xOf = new Map();
     for (let i = 0; i < ts.length; i++) {
       const t = ts[i];
@@ -401,7 +401,7 @@ function placeSession(L, vs) {
   let rows = [];
   for (const v of of('chorus_dispatch')) {
     v.x = scale.x(v.n.at); v.h = 26;
-    v.w = Math.max(scale.x(endOf(v.n)) - v.x, 158);
+    v.w = Math.max(scale.x(endOf(v.n)) - v.x, 180);
     v.xa = v.n.absorbAt ? scale.x(v.n.absorbAt) : null;
     v.y = y + packRow(rows, v.x, v.x + v.w) * 34;
   }
@@ -415,7 +415,7 @@ function placeSession(L, vs) {
     v.x0 = xs;
     v.xe = Math.max(far, xs + WAVE_SPAN - 20);
     v.text = waveText(v);
-    v.w = measure(v.text, 11, 600) + 24; v.h = 24;
+    v.w = measure(v.text, 12, 600) + 24; v.h = 24;
     v.x = (xs + v.xe) / 2 - v.w / 2;
     const row = packRow(rows, Math.min(xs, v.x), v.xe);
     v.y = y + 4 + row * 70 + 20;
@@ -444,6 +444,7 @@ function placeSession(L, vs) {
   for (const v of turns) { L.x0 = Math.min(L.x0, v.x); L.x1 = Math.max(L.x1, v.x + v.w); }
 }
 
+const ART_ROW = 38; // 盒子 24，上面留 14 写增删行数
 function placeArtifacts(L, vs) {
   const rows = [];
   for (const v of vs) {
@@ -455,9 +456,9 @@ function placeArtifacts(L, vs) {
     if (r < 0) r = rows.length < 8 ? rows.length : rows.indexOf(Math.min(...rows));
     v.x = Math.max(x, (rows[r] ?? -Infinity) + 8);
     rows[r] = v.x + v.w;
-    v.y = L.y + 10 + r * 30;
+    v.y = L.y + 16 + r * ART_ROW;
   }
-  L.h = Math.max(1, rows.length) * 30 + 14;
+  L.h = Math.max(1, rows.length) * ART_ROW + 12;
 }
 
 function placeGit(L, vs) {
@@ -532,8 +533,14 @@ function readPalette() {
   P = {};
   for (const k of ['bg', 'panel', 'hover', 'sel', 'line', 'text', 'sub', 'weak', 'claude', 'codex', 'agy', 'human', 'git', 'artifact', 'memory', 'critical', 'ok']) P[k] = cs.getPropertyValue(`--${k}`).trim();
   P.up = P.artifact; P.down = P.human;
+  inks.clear();
+  for (const k of HUES) inks.set(P[k], cs.getPropertyValue(`--${k}-ink`).trim());
   rgbaCache.clear();
 }
+const HUES = ['claude', 'codex', 'agy', 'human', 'git', 'artifact', 'memory', 'critical', 'ok'];
+const inks = new Map();
+// 线和色块用原色；同一种颜色拿来写字就换成深一档（深色主题是亮一档）。灰线和热力渐变色写不清字，改用正文色
+const ink = (col) => inks.get(col) || (!col || col === P.sub ? col || P.text : col === P.weak ? P.sub : P.text);
 const rgbaCache = new Map();
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 function rgba(hex, a) {
@@ -563,6 +570,8 @@ function colorOf(v) {
 }
 const n_hasTokens = (n) => num(n.tokens) > 0;
 
+// 画布上的字只有两档：界面字 12，等宽字看着偏大，用 11
+const sizeOf = (mono) => (mono ? 11 : 12);
 const fontOf = (size, weight = 400, mono = false) => `${weight} ${size}px ${mono ? MONO : UI}`;
 const wCache = new Map();
 function measure(s, size, weight, mono) {
@@ -589,13 +598,13 @@ function fitText(s, max, size, weight, mono) {
   return r;
 }
 function text(s, x, y, o = {}) {
-  const size = o.size || 11;
-  if (size * textK < 5.5) return;
+  const size = o.size || sizeOf(o.mono);
+  if (size * textK < 7) return; // 缩得太小就不画，放大或悬停再看
   s = clean(s);
   if (o.max != null) s = fitText(s, o.max, size, o.weight, o.mono);
   if (!s) return;
   c.font = fontOf(size, o.weight, o.mono);
-  c.fillStyle = o.color || P.text;
+  c.fillStyle = ink(o.color);
   c.textAlign = o.align || 'left';
   c.textBaseline = 'middle';
   c.fillText(s, x, y);
@@ -609,10 +618,10 @@ function line(x0, y0, x1, y1) { c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1
 function fillS(f) { c.fillStyle = f; c.fill(); }
 function strokeS(s, w = 1, dash) { c.strokeStyle = s; c.lineWidth = w; if (dash) c.setLineDash(dash); c.stroke(); if (dash) c.setLineDash([]); }
 const bez = (p, t) => { const u = 1 - t; return [u * u * u * p[0] + 3 * u * u * t * p[2] + 3 * u * t * t * p[4] + t * t * t * p[6], u * u * u * p[1] + 3 * u * u * t * p[3] + 3 * u * t * t * p[5] + t * t * t * p[7]]; };
-function badge(s, x, y, col, size = 9) {
-  if (size * textK < 5.5) return 0;
+function badge(s, x, y, col, size = 11) {
+  if (size * textK < 7) return 0;
   const w = measure(s, size, 600) + 10;
-  rr(x, y - 7.5, w, 15, 4); fillS(P.panel); fillS(rgba(col, 0.18)); strokeS(col, 1);
+  rr(x, y - 8.5, w, 17, 4); fillS(P.panel); fillS(rgba(col, 0.18)); strokeS(col, 1);
   text(s, x + 5, y + 0.5, { size, weight: 600, color: col });
   return w;
 }
@@ -860,17 +869,17 @@ function drawEdges(b, hot, now) {
     if (d.e.kind === 'agent_message' && k > 0.3) arrow(p[0], p[1], p[0] - p[2], p[1] - p[3], 6, col);
     if (d.e.kind === 'stale_fenced') {
       const [mx, my] = bez(p, 0.5);
-      const bw = measure('✕ FENCED', 9, 600) + 10;
+      const bw = measure('✕ FENCED', 11, 600) + 10;
       ga(S.mix > 0 && !rel ? a : 1);
       c.beginPath(); c.arc(mx, my, bw / 2 + 5, 0, Math.PI * 2); fillS(rgba(P.panel, 0.9));
       badge('✕ FENCED', mx - bw / 2, my, P.critical);
     } else if (k > 0.75 && (d.e.kind === 'memory_read' || d.e.kind === 'memory_write' || d.e.kind === 'file_shared')) {
       const [mx, my] = bez(p, 0.5);
-      text(d.e.label || (d.e.kind === 'file_shared' ? '同文件' : d.e.kind === 'memory_read' ? '读' : '写'), mx + 5, my, { size: 9, color: col, max: 120 });
+      text(d.e.label || (d.e.kind === 'file_shared' ? '同文件' : d.e.kind === 'memory_read' ? '读' : '写'), mx + 5, my, { color: col, max: 140 });
     } else if (S.lens === 'weight' && d.E.weight > 0.15 && k > 0.6) {
       const [mx, my] = bez(p, 0.5);
       const s = d.e.weightChars ? `${fmtNum(d.e.weightChars)} 字` : d.e.weightTokens ? `${fmtNum(d.e.weightTokens)} tok` : `${fmtNum(d.e.weightLines)} 行`;
-      text(s, mx + 6, my, { size: 9, mono: true, color: P.sub });
+      text(s, mx + 6, my, { mono: true, color: P.sub });
     }
     if (rel && !reduced.matches) {
       for (const o of [0, 0.5]) {
@@ -900,7 +909,7 @@ function drawNodes(b, now) {
     if (S.lens === 'burn' && n_hasTokens(v.n) && !v.mini && view.k > 0.5) {
       const r = cacheRate(v.n);
       ga(alphaOf(v));
-      text(`${fmtNum(v.n.tokens)}${r != null ? ` · 缓存 ${r}%` : ''}`, v.x + 2, v.y - 7, { size: 9, mono: true, weight: 600, color: colorOf(v) });
+      text(`${fmtNum(v.n.tokens)}${r != null ? ` · 缓存 ${r}%` : ''}`, v.x + 2, v.y - 8, { mono: true, weight: 600 });
     }
   }
 }
@@ -944,7 +953,7 @@ function drawTurn(v, now) {
   if (v.n.status === 'running') shimmer(v.x, v.y, w, v.h, now, col);
   text(v.n.label, v.x + 9, v.y + v.h / 2 + 0.5, { max: w - 16, weight: 500 });
   const model = v.n.model || v.n.subtitle;
-  if (model && w >= 60) text(model, v.x + 9, v.y + v.h + 8, { size: 9, mono: true, color: P.weak, max: w - 10 });
+  if (model && w >= 60) text(model, v.x + 9, v.y + v.h + 9.5, { mono: true, color: P.sub, max: w - 10 });
 }
 
 function subParentY(v) {
@@ -978,8 +987,8 @@ function drawSub(v, now) {
   if (v.n.status === 'running' || cut) shimmer(v.x, v.y, w, v.h, now, col);
   const deep = num(v.n.depth) >= 2;
   const name = `${deep ? '↳ ' : ''}${clean(v.n.agentType || v.n.role || v.n.label)}`;
-  text(name, v.x + (deep ? 12 : 7), v.y + v.h / 2 + 0.5, { size: 10, max: w - (bad ? 26 : 12) - (deep ? 6 : 0) });
-  if (bad) text('✕', v.x + w - 13, v.y + v.h / 2, { size: 10, weight: 700, color: P.critical });
+  text(name, v.x + (deep ? 12 : 7), v.y + v.h / 2 + 0.5, { max: w - (bad ? 26 : 12) - (deep ? 6 : 0) });
+  if (bad) text('✕', v.x + w - 13, v.y + v.h / 2, { weight: 700, color: P.critical });
 }
 
 function drawDispatch(v, now) {
@@ -991,12 +1000,12 @@ function drawDispatch(v, now) {
   if (n.status === 'running' || cut) shimmer(v.x, v.y, w, v.h, now, col);
   let right = v.x + w - 8;
   if (!cut && w > 60) {
-    if (n.status === 'fenced' || num(n.staleRejections) > 0) { const bw = measure('✕ FENCED', 9, 600) + 10; right -= bw; badge('✕ FENCED', right, cy, P.critical); right -= 6; }
-    else if (typeof n.gatesPassed === 'boolean') { right -= 10; text(n.gatesPassed ? '✓' : '✗', right, cy + 0.5, { size: 12, weight: 700, color: n.gatesPassed ? P.ok : P.critical }); right -= 6; }
+    if (n.status === 'fenced' || num(n.staleRejections) > 0) { const bw = measure('✕ FENCED', 11, 600) + 10; right -= bw; badge('✕ FENCED', right, cy, P.critical); right -= 6; }
+    else if (typeof n.gatesPassed === 'boolean') { right -= 10; text(n.gatesPassed ? '✓' : '✗', right, cy + 0.5, { weight: 700, color: n.gatesPassed ? P.ok : P.critical }); right -= 6; }
   }
   const tag = `d${n.dispatchId ?? '?'} · ${n.dispatchMode || '—'}`;
-  const tw = measure(tag, 10, 600, true);
-  if (w > tw + 20) text(tag, v.x + 9, cy + 0.5, { size: 10, weight: 600, mono: true, color: col });
+  const tw = measure(tag, 11, 600, true);
+  if (w > tw + 20) text(tag, v.x + 9, cy + 0.5, { weight: 600, mono: true, color: col });
   text(n.label, v.x + 17 + tw, cy + 0.5, { max: right - v.x - 19 - tw });
 }
 
@@ -1021,8 +1030,8 @@ function drawArtifact(v) {
   const ins = num(n.insertions ?? v.info?.insertions), del = num(n.deletions ?? v.info?.deletions);
   if ((ins || del) && view.k > 0.9 && S.lens !== 'burn') {
     const s = `+${fmtNum(ins)}`;
-    text(s, v.x + 19, v.y - 1, { size: 8, mono: true, color: P.ok });
-    text(`-${fmtNum(del)}`, v.x + 23 + measure(s, 8, 400, true), v.y - 1, { size: 8, mono: true, color: P.critical });
+    text(s, v.x + 6, v.y - 7, { mono: true, color: P.ok });
+    text(`-${fmtNum(del)}`, v.x + 13 + measure(s, 11, 400, true), v.y - 7, { mono: true, color: P.critical });
   }
 }
 
@@ -1031,15 +1040,15 @@ function drawCommit(v, now) {
   c.beginPath(); c.arc(x, y, v.w / 2, 0, Math.PI * 2); fillS(n.isMerge ? P.panel : col); strokeS(col, 2);
   if (n.isMerge) { c.beginPath(); c.arc(x, y, 3, 0, Math.PI * 2); fillS(col); }
   if (n.isHead) { c.beginPath(); c.arc(x, y, v.w / 2 + 4, 0, Math.PI * 2); strokeS(col, 1.2); }
-  if (view.k > 0.55) text(n.shortSha || clean(n.commitSha).slice(0, 7) || n.label, x, y + 17, { size: 8.5, mono: true, color: P.sub, align: 'center', max: 52 });
-  if (v.branchLabel) text(v.branchLabel, v.x - 2, y - 15, { size: 9, mono: true, color: col, max: 190 });
+  if (view.k > 0.55) text(n.shortSha || clean(n.commitSha).slice(0, 7) || n.label, x, y + 18, { mono: true, color: P.sub, align: 'center', max: 52 });
+  if (v.branchLabel) text(v.branchLabel, v.x - 2, y - 17, { mono: true, color: col, max: 190 });
   if (M.unmerged.has(v.id)) {
     liveVisible = true;
     const t = reduced.matches ? 0.5 : 0.5 + 0.5 * Math.sin(now / 520);
     line2(x + v.w / 2, y, x + 20, y, P.human, 1.6, [2, 3]);
     ga(a * (0.45 + 0.5 * t)); c.beginPath(); c.arc(x + 24, y, 4, 0, Math.PI * 2); fillS(P.human);
     ga(a * 0.25 * t); c.beginPath(); c.arc(x + 24, y, 8, 0, Math.PI * 2); fillS(P.human);
-    ga(a); badge('待合并', x + 34, y, P.human);
+    ga(a); badge('待合并', x + 34, y, P.human, 12);
   }
 }
 
@@ -1051,10 +1060,10 @@ function drawHuman(v) {
   else { c.beginPath(); c.roundRect(x - 9, y - 9, 18, 18, 5); }
   fillS(P.panel); fillS(rgba(col, 0.28)); strokeS(bad ? P.critical : col, 1.6);
   if (n.kind === 'human_turn') { c.beginPath(); c.arc(x, y, 2.6, 0, Math.PI * 2); fillS(col); }
-  else if (n.kind === 'human_approval') text(LIVE.has(n.status) ? '?' : bad ? '✕' : '✓', x, y, { size: 10, weight: 700, color: col, align: 'center' });
+  else if (n.kind === 'human_approval') text(LIVE.has(n.status) ? '?' : bad ? '✕' : '✓', x, y, { weight: 700, color: col, align: 'center' });
   else if (n.kind === 'human_contract') { c.beginPath(); c.arc(x, y - 2, 3, 0, Math.PI * 2); fillS(col); }
   else { poly([[x - 4, y - 5], [x - 4, y + 5]]); strokeS(col, 1.5); c.beginPath(); c.moveTo(x + 4, y - 5); c.bezierCurveTo(x + 4, y + 1, x - 4, y, x - 4, y + 5); strokeS(col, 1.5); }
-  if (view.k > 0.5) text(n.label, v.x, v.y + v.h + 11, { size: 10, color: P.sub, max: Math.min(v.room ?? 160, 200) });
+  if (view.k > 0.5) text(n.label, v.x, v.y + v.h + 12, { color: P.sub, max: Math.min(v.room ?? 160, 200) });
 }
 
 function drawFlag(v) {
@@ -1073,11 +1082,11 @@ function drawRuler() {
     const x = ox + ((g.x0 + g.x1) / 2) * k;
     if (x < HEAD_W - 40 || x > W + 40) continue;
     const s = (g.x1 - g.x0) * k > 44 ? `⋯ ${fmtDur(g.ms)} ⋯` : '⋯';
-    const w = measure(s, 10, 400, true) + 14;
+    const w = measure(s, 11, 400, true) + 14;
     if (x - w / 2 < last + 4) continue;
     last = x + w / 2;
     rr(x - w / 2, 5, w, 17, 8.5); fillS(P.bg); strokeS(P.line, 1);
-    text(s, x, 14, { size: 10, mono: true, color: P.sub, align: 'center' });
+    text(s, x, 14, { mono: true, color: P.sub, align: 'center' });
     busy.push([x - w / 2, x + w / 2]);
   }
   const step = 112 / k;
@@ -1088,18 +1097,18 @@ function drawRuler() {
     const wx = i * step, sx = ox + wx * k, t = scale.t(wx);
     const day = md(t), fine = scale.t(wx + step) - t < 150e3;
     const s = day !== prevDay ? `${day} ${hm(t)}` : fine ? hms(t) : hm(t);
-    const w = measure(s, 10, 400, true);
+    const w = measure(s, 11, 400, true);
     if (sx < HEAD_W - 2 || s === prevS || busy.some(([a, z]) => sx + w + 6 > a && sx - 4 < z)) continue;
     prevDay = day; prevS = s;
     c.fillStyle = P.line; c.fillRect(sx, RULER_H - 7, 1, 6);
-    text(s, sx + 4, 14, { size: 10, mono: true, color: P.sub });
+    text(s, sx + 4, 14, { mono: true, color: P.sub });
   }
   c.fillStyle = P.panel; c.fillRect(0, 0, HEAD_W, RULER_H - 1);
   text(M.g.project?.name || '', 10, 14, { weight: 600, max: HEAD_W - 18 });
 }
 
 function drawHeaders() {
-  c.fillStyle = rgba(P.panel, 0.88); c.fillRect(0, RULER_H, HEAD_W, H - RULER_H);
+  c.fillStyle = rgba(P.panel, 0.97); c.fillRect(0, RULER_H, HEAD_W, H - RULER_H); // 底下的图形别透上来压着字
   c.fillStyle = P.line; c.fillRect(HEAD_W - 1, RULER_H, 1, H - RULER_H);
   for (const L of M.lanes) {
     if (!L.vis) continue;
@@ -1109,15 +1118,15 @@ function drawHeaders() {
     c.fillStyle = col; c.fillRect(0, top + 1, 3, bot - top - 2);
     c.fillStyle = P.line; c.fillRect(0, Math.max(RULER_H, y0 + h), HEAD_W - 1, 1);
     const room = bot - top;
-    if (room < 13) continue;
-    const ly = Math.min(top + Math.min(16, room / 2), bot - 7);
+    if (room < 14) continue;
+    const ly = Math.min(top + Math.min(14, room / 2), bot - 7);
     const tail = L.subs ? `${isOpen(L) ? '▾' : '▸'}${L.subs}` : '';
-    const tw = tail ? measure(tail, 10, 400, true) + 8 : 0;
+    const tw = tail ? measure(tail, 11, 400, true) + 8 : 0;
     const icon = { human: '🧑 ', artifacts: '📄 ', git: '🌳 ' }[L.kind] || '';
     text(icon + clean(l.label), 11, ly, { weight: 600, max: HEAD_W - 22 - tw });
-    if (tail) text(tail, HEAD_W - 9, ly, { size: 10, mono: true, color: P.sub, align: 'right' });
-    if (room > 38) text(l.sublabel || [l.model, l.effort].filter(Boolean).join(' · '), 11, ly + 16, { size: 10, color: P.sub, max: HEAD_W - 20 });
-    if (room > 56 && l.branch) text(`⎇ ${clean(l.branch)}`, 11, ly + 31, { size: 9, mono: true, color: P.weak, max: HEAD_W - 20 });
+    if (tail) text(tail, HEAD_W - 9, ly, { mono: true, color: P.sub, align: 'right' });
+    if (room > 37) text(l.sublabel || [l.model, l.effort].filter(Boolean).join(' · '), 11, ly + 16, { color: P.sub, max: HEAD_W - 20 });
+    if (room > 54 && l.branch) text(`⎇ ${clean(l.branch)}`, 11, ly + 32, { mono: true, color: P.sub, max: HEAD_W - 20 });
   }
 }
 

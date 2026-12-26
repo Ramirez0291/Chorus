@@ -85,13 +85,14 @@ internal sealed class ApprovalPopup
 
         var close = new Button { Style = Ui.S("ToolButtonStyle"), Content = new FontIcon { Glyph = "", FontSize = 12 } };
         ToolTipService.SetToolTip(close, "先不管（这条审批不会再弹）");
+        close.Margin = new Thickness(0, 0, -6, 0); // 图标按钮自带留白，往外挪一点，叉号才和下面的框右边对齐
         close.Click += (_, _) =>
         {
             _dismissed.Add(a.Key);
             Close();
         };
         var head = Ui.Split(Ui.H(8, Ui.Icon("", "IconCaution", 16), Ui.Strong("有一条审批等你确认", wrap: false)), close);
-        var meta = Ui.Caption(Ui.Meta(a.TaskTitle, a.DispatchId is long d ? $"d{d}" : null, a.ExpiresAt is null ? null : Fmt.Countdown(a.ExpiresAt)), wrap: false);
+        var meta = Ui.Num(Ui.Caption(Ui.Meta(a.TaskTitle, a.DispatchId is long d ? $"d{d}" : null, a.ExpiresAt is null ? null : Fmt.Countdown(a.ExpiresAt)), wrap: false));
 
         var approve = new Button { Content = "去终端批准…", Style = Ui.S("AccentButtonStyle") };
         approve.Click += (_, _) =>
@@ -113,8 +114,8 @@ internal sealed class ApprovalPopup
             Close();
             App.Instance.ShowMainWindow("overview");
         };
-        var body = Ui.V(8, head, meta, Ui.Code(a.Title, maxLines: 2), Ui.H(8, approve, deny, open));
-        body.Margin = new Thickness(16, 10, 10, 14);
+        var body = Ui.V(12, Ui.V(4, head, meta), Ui.Code(a.Title, maxLines: 2), Ui.H(8, approve, deny, open));
+        body.Margin = new Thickness(16, 10, 16, 14);
         body.VerticalAlignment = VerticalAlignment.Top;
         // 排好版才知道多高：按内容的实际高度把窗口调到正好
         body.SizeChanged += (_, _) => Place(body.ActualHeight + body.Margin.Top + body.Margin.Bottom);

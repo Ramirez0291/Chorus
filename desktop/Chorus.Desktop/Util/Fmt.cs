@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace Chorus.Desktop;
 
-// 界面上的文字格式：时间、时长、token、状态名
+// 界面上的文字格式：时间、时长、token、状态名。数字和单位之间用不换行空格（\u00A0），折行时不会拆成「12」和「分钟」
 internal static class Fmt
 {
     public static string Vendor(string? v) => v switch
@@ -113,9 +113,9 @@ internal static class Fmt
     {
         var d = DateTimeOffset.Now - DateTimeOffset.FromUnixTimeMilliseconds(ms);
         if (d.TotalSeconds < 45) return "刚刚";
-        if (d.TotalMinutes < 60) return $"{Math.Max(1, (int)d.TotalMinutes)} 分钟前";
-        if (d.TotalHours < 24) return $"{(int)d.TotalHours} 小时前";
-        if (d.TotalDays < 7) return $"{(int)d.TotalDays} 天前";
+        if (d.TotalMinutes < 60) return $"{Math.Max(1, (int)d.TotalMinutes)}\u00A0分钟前";
+        if (d.TotalHours < 24) return $"{(int)d.TotalHours}\u00A0小时前";
+        if (d.TotalDays < 7) return $"{(int)d.TotalDays}\u00A0天前";
         return DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString("M月d日", CultureInfo.InvariantCulture);
     }
 
@@ -201,11 +201,11 @@ internal static class Fmt
     {
         if (ms is null) return "—";
         var s = ms.Value / 1000.0;
-        if (s < 1) return $"{ms} 毫秒";
-        if (s < 60) return $"{s:0} 秒";
+        if (s < 1) return $"{ms}\u00A0毫秒";
+        if (s < 60) return $"{s:0}\u00A0秒";
         var total = (long)s;
-        if (total < 3600) return $"{total / 60} 分 {total % 60} 秒";
-        return $"{total / 3600} 小时 {total % 3600 / 60} 分";
+        if (total < 3600) return $"{total / 60}\u00A0分 {total % 60}\u00A0秒";
+        return $"{total / 3600}\u00A0小时 {total % 3600 / 60}\u00A0分";
     }
 
     public static string Relative(string? iso)
@@ -215,9 +215,9 @@ internal static class Fmt
         var d = DateTimeOffset.Now - t.Value;
         if (d.TotalSeconds < 0) return "刚刚";
         if (d.TotalSeconds < 45) return "刚刚";
-        if (d.TotalMinutes < 60) return $"{Math.Max(1, (int)d.TotalMinutes)} 分钟前";
-        if (d.TotalHours < 24) return $"{(int)d.TotalHours} 小时前";
-        if (d.TotalDays < 7) return $"{(int)d.TotalDays} 天前";
+        if (d.TotalMinutes < 60) return $"{Math.Max(1, (int)d.TotalMinutes)}\u00A0分钟前";
+        if (d.TotalHours < 24) return $"{(int)d.TotalHours}\u00A0小时前";
+        if (d.TotalDays < 7) return $"{(int)d.TotalDays}\u00A0天前";
         return t.Value.ToLocalTime().ToString("M月d日", CultureInfo.InvariantCulture);
     }
 
@@ -235,9 +235,9 @@ internal static class Fmt
         if (t is null) return "";
         var d = t.Value - DateTimeOffset.Now;
         if (d.TotalSeconds <= 0) return "已过期";
-        if (d.TotalMinutes < 1) return "不到 1 分钟后过期";
-        if (d.TotalMinutes < 60) return $"还剩 {(int)d.TotalMinutes} 分钟";
-        return $"还剩 {(int)d.TotalHours} 小时 {d.Minutes} 分";
+        if (d.TotalMinutes < 1) return "不到 1\u00A0分钟后过期";
+        if (d.TotalMinutes < 60) return $"还剩 {(int)d.TotalMinutes}\u00A0分钟";
+        return $"还剩 {(int)d.TotalHours}\u00A0小时 {d.Minutes}\u00A0分";
     }
 
     public static string Tokens(long n)
