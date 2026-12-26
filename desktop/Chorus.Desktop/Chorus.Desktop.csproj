@@ -19,7 +19,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
-    <Version>0.2.0</Version>
+    <Version>0.2.0-beta.2</Version>
     <Product>Chorus</Product>
     <Copyright>AGPL-3.0-only</Copyright>
   </PropertyGroup>

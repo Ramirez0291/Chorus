@@ -110,7 +110,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
     process.env.CHORUS_AGENT?.trim() ||
     process.env.MEM0SYS_AGENT?.trim() ||
     'main-agent';
-  const server = new McpServer({ name: 'chorus', version: '0.2.0' }, { instructions: collaborationGuide });
+  const server = new McpServer({ name: 'chorus', version: '0.2.0-beta.2' }, { instructions: collaborationGuide });
 
   // 窗口登记：第一次来协调时才记一笔，只用记忆、不派活的会话不留痕迹。
   // 同一个客户端会话重新连上来，要马上续上原来那个窗口，不然它的通知会被当成没人要。

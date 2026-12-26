@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Chorus.Desktop.Models;
@@ -501,10 +502,11 @@ internal sealed class SettingsPage : PageBase
     private void RenderAbout(SettingsView? s)
     {
         Add(Ui.SectionHeader("关于"));
-        var v = typeof(App).Assembly.GetName().Version;
+        // 测试版的后缀（-beta.2）只写在这一项里；加号后面是提交号，不显示
+        var version = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0];
         var logo = new Image { Source = new BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "Chorus.png"))), Width = 40, Height = 40 };
         var intro = Ui.V(4,
-            Ui.Strong($"Chorus 桌面应用 {v?.Major}.{v?.Minor}.{v?.Build}"),
+            Ui.Strong($"Chorus 桌面应用 {version}"),
             Ui.Note("跨厂商 Agent 协作的极薄状态与交接核心。这个小窗口只用来看状态、看历史、改设置；批准、派遣这类动手的事，都回到终端里由人亲手做。"),
             Ui.Caption(Ui.Meta(Svc.Ready is { } r ? $"Chorus {r.Version}（协议 {r.Protocol}）" : "没连上 Chorus", "AGPL-3.0-only", $"应用设置在 {Path.Combine(AppSettings.Dir, "desktop.json")}")));
         var rows = new List<UIElement> { Ui.Row(Ui.WithIcon(logo, intro, 16)) };

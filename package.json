@@ -1,6 +1,6 @@
 {
   "name": "chorus",
-  "version": "0.2.0",
+  "version": "0.2.0-beta.2",
   "description": "Local-first cross-vendor agent orchestration, per-agent personas, and centralized memory core",
   "license": "AGPL-3.0-only",
   "type": "module",

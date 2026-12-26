@@ -22,7 +22,7 @@ import { changesCommand } from './changes-cli.js';
 import { runMemoryCliCommand } from './memory-cli.js';
 import { hookCommand, waitAsHook, waitInShell, workflowCommand } from './relay-cli.js';
 
-const VERSION = '0.2.0';
+const VERSION = '0.2.0-beta.2';
 
 const HELP = `chorus —— 跨厂商 Agent 协作、人格设定与集中本地记忆核心
 
