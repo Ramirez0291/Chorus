@@ -17,6 +17,7 @@ export interface MemoryPaths {
   homeDir: string;
   configPath: string;
   shallowPath: string;
+  tidyPath: string;
   memoriesDir: string;
   privateDir: string;
   workDir: string;
@@ -158,6 +159,7 @@ export function getMemoryPaths(memoryDir: string): MemoryPaths {
     homeDir: root,
     configPath: path.join(root, 'memory-config.json'),
     shallowPath: path.join(root, 'shallow.md'),
+    tidyPath: path.join(root, 'tidy.json'),
     memoriesDir,
     privateDir: path.join(memoriesDir, 'private'),
     workDir: path.join(memoriesDir, 'work'),

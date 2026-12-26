@@ -22,6 +22,7 @@ export const DEFAULT_CONFIG: ChorusConfig = {
     injectIntoHandoff: true,
     injectPersonaIntoHandoff: true,
     handoffMaxMemories: 5,
+    tidyVendor: '',
   },
   panel: { cliPrefix: 'auto' },
 };
@@ -78,6 +79,7 @@ const CHECKS: Record<string, Check> = {
   'memory.injectIntoHandoff': booleanCheck,
   'memory.injectPersonaIntoHandoff': booleanCheck,
   'memory.handoffMaxMemories': integer(0, 10),
+  'memory.tidyVendor': oneOf(['', ...VENDOR_KEYS]),
   // 只能从固定的几种里选，设置项改不出别的命令文本来（2026-12-09 Codex 安全审查指出）
   'panel.cliPrefix': oneOf(['auto', 'chorus', 'node']),
 };
@@ -94,6 +96,19 @@ export const SETTING_FIELDS: SettingField[] = [
   { key: 'memory.injectIntoHandoff', group: 'memory', label: '交接包自动附带相关软记忆', help: '新会话派遣时自动检索工作区有效记忆附在交接包底部（与硬约束严格分离，绝不带入私人区和外部低可信记忆）。', type: 'boolean' },
   { key: 'memory.injectPersonaIntoHandoff', group: 'memory', label: '交接包附带目标 Agent 人格', help: '新会话派遣时将目标 Agent 在「人格」页绑定的人格设定一并注入，确保无头执行也符合角色要求。', type: 'boolean' },
   { key: 'memory.handoffMaxMemories', group: 'memory', label: '交接包最多附带软记忆条数', help: '每次新会话派遣最多附加几条工作区相关软记忆（0 表示不附带）。', type: 'integer', min: 0, max: 10 },
+  {
+    key: 'memory.tidyVendor',
+    group: 'memory',
+    label: '每天整理时问哪家模型',
+    help: '记忆每天自动整理一次，字面很像、分不清是不是重复的，可以请一家看看。一天最多派一个只读任务，用的是那家的额度；只发工作区的条目，它只提建议，留哪条由你定。',
+    type: 'enum',
+    options: [
+      { value: '', label: '不问，我自己看' },
+      { value: 'codex', label: 'Codex' },
+      { value: 'claude', label: 'Claude Code' },
+      { value: 'agy', label: 'Antigravity' },
+    ],
+  },
   {
     key: 'panel.cliPrefix',
     group: 'panel',

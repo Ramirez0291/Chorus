@@ -16,6 +16,7 @@ import { BOARD_KINDS, ChorusError, VENDORS, type BoardKind, type DispatchMode, t
 import { readRunSpec, startDetached, type RunSpec } from '../detach.js';
 import { passBaton, ringWorker } from '../relay.js';
 import { executeDispatch, runDispatch, scanOrphans, type RunnerDeps } from '../runner.js';
+import { takeOpinions } from '../tidy.js';
 import { FlowService, type FlowExportFormat } from '../flow/index.js';
 import { runMemoryCliCommand } from './memory-cli.js';
 import { hookCommand, waitAsHook, waitInShell, workflowCommand } from './relay-cli.js';
@@ -36,6 +37,9 @@ const HELP = `chorus —— 跨厂商 Agent 协作、人格设定与集中本地
   chorus memory list [--zone work|private] [--type T] [--status active|superseded|disputed] [--project P] [--today]
   chorus memory search <query> [--project P] [--zone Z] [--type T] [--include-superseded] [--limit N]
   chorus memory get <id> | confirm <id> | deprecate <id> [--reason R] | restore <id> | move <id> --zone Z | delete <id>
+  chorus memory tidy [--dry-run] [--ask codex|agy|claude]
+                                           合并一字不差的，再把说法相反、可能重复的一对一对给你看（每天也会自动整理一次）
+                                           --ask 请一家先看看可能重复的，它只提建议
   chorus memory shallow | stats | rebuild-index | missed --topic T [--reason R]
   chorus memory import --from <dir> [--format auto|mem0sys|v0] [--dry-run]
 
@@ -150,6 +154,7 @@ const OPTIONS = {
   persona: { type: 'string' },
   enabled: { type: 'string' },
   sync: { type: 'boolean' },
+  ask: { type: 'string' },
   days: { type: 'string' },
   export: { type: 'string' },
   'no-redact': { type: 'boolean' },
@@ -406,6 +411,7 @@ export async function main(argv: string[]): Promise<number> {
         const r = await executeDispatch(store, dispatchId, spec, makeDeps(home, spec.model, spec.effort));
         // 收尾时顺手看一眼计划：该谁接手就叫谁
         r.notes.push(...passBaton(store, home, r.dispatch.taskId));
+        if (spec.tidyPairs) r.notes.push(...takeOpinions(store, home, r, spec.tidyPairs));
         console.log(JSON.stringify({ status: r.dispatch.status, summary: r.dispatch.summary, error: r.dispatch.error, notes: r.notes }));
         return 0;
       }

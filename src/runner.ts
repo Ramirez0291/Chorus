@@ -61,6 +61,8 @@ export interface ExecuteOptions {
   effort?: string;
   // worker 提出的审批多久过期（来自设置，默认 60）
   approvalTtlMinutes?: number;
+  // 不带软记忆和人格：任务本身就是拿记忆来问的，再带就重复了，还会被记成“用过”
+  bare?: boolean;
 }
 
 export interface RunDispatchInput extends ExecuteOptions {
@@ -272,6 +274,7 @@ async function runClaimed(store: ChorusStore, dispatch: Dispatch, opts: ExecuteO
       throw err;
     }
     try {
+      if (opts.bare) return { softMemories: [], persona: null };
       let softMemories: HandoffSoftMemory[] = [];
       if (cfg.memory.injectIntoHandoff && cfg.memory.handoffMaxMemories > 0) {
         // 续会话的交接包不带软记忆，也就不算读过

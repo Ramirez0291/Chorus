@@ -3,6 +3,7 @@ import path from 'node:path';
 import { runProcess } from '../adapters/process.js';
 import { claudeHookState } from '../hook.js';
 import { MemoryStore } from '../memory/store.js';
+import { tally, troubleOf } from '../memory/tidy.js';
 import { adapterInfo } from '../panel/env.js';
 import type { DoctorCheckView, DoctorReportView } from '../panel/types.js';
 
@@ -113,6 +114,22 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorReportVie
       status: stats.corruptCount > 0 ? 'warn' : 'ok',
       detail: `${initialized ? '已初始化' : '已自动就绪'} · 共 ${stats.total} 条记忆（有效 ${stats.active}，今日 +${stats.todayCount}）· ${personas.length} 个人格 · ${rules.length} 条全局规则 · 浅层 ${stats.shallowChars}/${stats.shallowLimit} 字${stats.corruptCount > 0 ? ` · ${stats.corruptCount} 个损坏文件被跳过` : ''}`,
       fixHint: stats.corruptCount > 0 ? '可检查 logs/corrupt-files.jsonl 或在记忆页点击「重建检索索引」。' : null,
+    });
+
+    const tidied = memStore.tidyState();
+    const open = memStore.suggestions(now);
+    const trouble = troubleOf(tidied);
+    checks.push({
+      id: 'memory-tidy',
+      category: 'memory',
+      title: '记忆每天整理',
+      status: trouble || open.some((s) => s.kind === 'conflict') ? 'warn' : 'ok',
+      detail: [
+        tidied.finishedAt ? `最近一次 ${tidied.finishedAt.slice(0, 16).replace('T', ' ')}，合并了 ${tidied.merged} 条` : '还没整理过，主窗口开工或打开桌面应用时会自动整理',
+        trouble,
+        open.length ? `${tally(open)}，等你拿主意` : null,
+      ].filter(Boolean).join(' · '),
+      fixHint: tidied.failed ? '运行 chorus memory tidy 手动整理一次，看报什么错。' : open.length ? '运行 chorus memory tidy 一对一对看，或者打开记忆页的「整理建议」。' : null,
     });
 
     for (const p of previews) {

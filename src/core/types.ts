@@ -108,7 +108,7 @@ export interface CreateDispatchInput {
   /** 自动启动的派遣带上它：这些任务的派遣总数到了 max 就拒绝。主窗口和人亲手派的不受限 */
   limit?: { taskIds: string[]; max: number };
   /** 谁启动的，只用来留档。缺省是主窗口或人 */
-  trigger?: 'relay' | 'wake' | 'reply';
+  trigger?: 'relay' | 'wake' | 'reply' | 'tidy';
 }
 
 export interface DispatchReport {

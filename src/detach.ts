@@ -8,6 +8,8 @@ import type { ExecuteOptions } from './runner.js';
 
 export interface RunSpec extends ExecuteOptions {
   model?: string;
+  /** 这次是问模型几对记忆是不是重复：收尾时按这个顺序把看法记回去 */
+  tidyPairs?: string[];
 }
 
 export function runSpecPath(home: string, dispatchId: number): string {

@@ -313,11 +313,11 @@ export class IndexDb {
       LIMIT ?
     `);
 
-    let rows = ftsStmt.all(now.getTime(), strictAnd, ...filterParams, limit) as unknown as MetaRow[];
-    if (rows.length === 0 && relaxedOr !== null) {
-      rows = ftsStmt.all(now.getTime(), relaxedOr, ...filterParams, limit) as unknown as MetaRow[];
-    }
-    return rows.map(toSearchMemoryHit);
+    const match = (expr: string) =>
+      (ftsStmt.all(now.getTime(), expr, ...filterParams, limit) as unknown as MetaRow[]).map(toSearchMemoryHit);
+    const hits = match(strictAnd);
+    if (hits.length > 0 || relaxedOr === null) return hits;
+    return match(relaxedOr).map((hit) => ({ ...hit, partial: true }));
   }
 
   close(): void {

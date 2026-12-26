@@ -8,7 +8,7 @@ import {
   personaNameOf,
   readMemoryConfig,
 } from './config.js';
-import { repeats } from './compare.js';
+import { clashesWith, conflictsIn, copiesIn, outdatedBy, pairKey, repeats, type Conflict, type Note } from './compare.js';
 import { withFileLock, writeFileAtomic } from './fs-safe.js';
 import { IndexDb } from './index-db.js';
 import {
@@ -58,6 +58,7 @@ import {
   type SyncAgentResult,
   type SyncCliOptions,
 } from './sync-instructions.js';
+import { frequent, readTidy, suggest, tidyDay, type Suggestion, type TidyState } from './tidy.js';
 
 export interface MemoryStoreOptions {
   /** 显式记忆目录（优先） */
@@ -103,6 +104,13 @@ export interface WriteResult {
   outcome: 'created' | 'confirmed' | 'unchanged';
   /** 写的人该知道的事：为什么没动它；或者这句话以前标过失效 */
   note?: string;
+  /** 新写的这条跟哪几条旧的说法相反 */
+  conflicts?: Conflict<Note>[];
+}
+
+export interface TidyRun {
+  /** 一字不差、已经合并的：留下哪条，收掉哪几条 */
+  merged: { kept: SearchMemoryHit; gone: SearchMemoryHit[] }[];
 }
 
 export interface UpdateMemoryPatch {
@@ -215,7 +223,29 @@ function dropUndefined<T extends object>(patch: T): Partial<T> {
   ) as Partial<T>;
 }
 
+const TIDY_TRIES = 3;
 const EXCERPT_MAX = 2000;
+
+const joined = (a: string[], b: string[]) => [...new Set([...a, ...b])];
+
+/** 每次的原话接在后面；太长了就不再加 */
+function addQuote(quotes: string, quote: string, max = EXCERPT_MAX): string {
+  if (quotes.includes(quote)) return quotes;
+  const both = [quotes, quote].filter(Boolean).join('\n\n');
+  return both.length <= max ? both : quotes;
+}
+
+/** 一字不差的另一条并进来：确认次数加在一起 */
+function absorb(best: MemoryRecord, copy: MemoryRecord): MemoryRecord {
+  const sessions = [copy.session_pointer, ...copy.confirmed_sessions].filter((x): x is string => Boolean(x) && x !== best.session_pointer);
+  return {
+    ...best,
+    confirmations: Math.max(1, best.confirmations) + Math.max(1, copy.confirmations),
+    confirmed_sessions: joined(best.confirmed_sessions, sessions),
+    evidence_excerpt: addQuote(best.evidence_excerpt, copy.evidence_excerpt),
+    tags: joined(best.tags, copy.tags),
+  };
+}
 
 /** 已有的条目又被说了一遍：返回加过确认的条目；不该动它就返回原因 */
 function reaffirm(existing: MemoryRecord, input: WriteMemoryInput): MemoryRecord | string {
@@ -228,18 +258,14 @@ function reaffirm(existing: MemoryRecord, input: WriteMemoryInput): MemoryRecord
     && [existing.session_pointer, ...existing.confirmed_sessions].includes(input.session);
   if (again && !stronger) return '这个会话里已经记过一次，不重复计数';
 
-  const quote = input.evidence_excerpt.trim();
-  const quotes = existing.evidence_excerpt.includes(quote)
-    ? existing.evidence_excerpt
-    : [existing.evidence_excerpt, quote].filter(Boolean).join('\n\n');
   return {
     ...existing,
     evidence_level: stronger ? level : existing.evidence_level,
-    evidence_excerpt: stronger || quotes.length <= EXCERPT_MAX ? quotes : existing.evidence_excerpt,
+    evidence_excerpt: addQuote(existing.evidence_excerpt, input.evidence_excerpt.trim(), stronger ? Infinity : EXCERPT_MAX),
     status: level === 'user_confirmed' ? 'active' : existing.status,
     confirmations: Math.max(1, existing.confirmations) + (again ? 0 : 1),
     confirmed_sessions: input.session && !again ? [...existing.confirmed_sessions, input.session] : existing.confirmed_sessions,
-    tags: [...new Set([...existing.tags, ...(input.tags ?? []).map((t) => t.trim()).filter(Boolean)])],
+    tags: joined(existing.tags, (input.tags ?? []).map((t) => t.trim()).filter(Boolean)),
   };
 }
 
@@ -383,6 +409,11 @@ export class MemoryStore {
     return this.readRecord({ filePath, zone, mtimeMs: fs.statSync(filePath).mtimeMs });
   }
 
+  private readIndexed(db: IndexDb, id: string): MemoryRecord | null {
+    const filePath = db.getFilePath(id);
+    return filePath ? this.readRecordAt(filePath) : null;
+  }
+
   private reconcile(db: IndexDb): boolean {
     const indexed = db.getIndexedFiles();
     const seen = new Set<string>();
@@ -421,7 +452,8 @@ export class MemoryStore {
   }
 
   private refreshShallowFromDb(db: IndexDb, now: Date, existing = this.readShallowFile()): string {
-    const next = buildShallowSnapshot(db.listShallowItems(), existing, now);
+    const { used, agreed } = this.tidyState();
+    const next = buildShallowSnapshot(db.listShallowItems(), existing, now, { used, agreed: new Set(agreed) });
     if (next !== existing) {
       writeFileAtomic(this.paths.shallowPath, next);
     }
@@ -569,8 +601,9 @@ export class MemoryStore {
       const ts = formatLocalTimestamps(now);
       const zone = input.zone ?? 'work';
       const said = { zone, project: input.project ?? '', summary: input.summary, content: input.content };
-      const twins = input.asIs ? [] : db.listAll(now).filter((m) => repeats(said, m));
-      const recordOf = (m: SearchMemoryHit | undefined) => (m ? this.readRecordAt(db.getFilePath(m.id)!) : null);
+      const others = input.asIs ? [] : db.listAll(now);
+      const twins = others.filter((m) => repeats(said, m));
+      const recordOf = (m: SearchMemoryHit | undefined) => (m ? this.readIndexed(db, m.id) : null);
       const existing = recordOf(twins.find((m) => m.status !== 'superseded'));
       if (existing) {
         const next = reaffirm(existing, input);
@@ -617,6 +650,7 @@ export class MemoryStore {
         record,
         outcome: 'created',
         ...(retired ? { note: `同样的话 ${retired.superseded_at ?? '以前'} 标过失效（${retired.superseded_reason ?? '没写原因'}）` } : {}),
+        conflicts: clashesWith<Note>(record, others.filter((m) => m.status !== 'superseded')),
       };
     });
 
@@ -640,7 +674,7 @@ export class MemoryStore {
     const updated = this.withLock(() => {
       const db = this.prepare(now);
       const currentPath = db.getFilePath(id);
-      const existing = currentPath ? this.readRecordAt(currentPath) : null;
+      const existing = this.readIndexed(db, id);
       if (!currentPath || !existing) {
         throw new Error(`未找到记忆条目: ${id}`);
       }
@@ -676,10 +710,7 @@ export class MemoryStore {
   }
 
   getMemory(id: string): MemoryRecord | null {
-    return this.withLock(() => {
-      const filePath = this.prepare(new Date()).getFilePath(id);
-      return filePath ? this.readRecordAt(filePath) : null;
-    });
+    return this.withLock(() => this.readIndexed(this.prepare(new Date()), id));
   }
 
   listMemories(filter: ListMemoriesFilter = {}): MemoryRecord[] {
@@ -799,9 +830,21 @@ export class MemoryStore {
 
   searchMemories(input: SearchMemoriesInput, options: SearchOptions = {}): SearchMemoryHit[] {
     const now = options.now ?? new Date();
-    const hits = this.withLock(() => this.prepare(now).search(input, now));
+    const { hits, all } = this.withLock(() => {
+      const db = this.prepare(now);
+      const found = db.search(input, now);
+      return { hits: found, all: found.length ? db.listAll(now) : [] };
+    });
     if (options.recordRead !== false) this.logReads(options.agent, hits, now);
-    return hits;
+    const newer = new Map(this.conflictsAmong(all).filter((c) => c.doubt === null).map((c) => [c.use.id, c.quit]));
+    return hits.map((hit) => {
+      const by = newer.get(hit.id);
+      return by ? { ...hit, replaced_by: { id: by.id, summary: by.summary } } : hit;
+    });
+  }
+
+  private conflictsAmong(notes: SearchMemoryHit[]): Conflict<SearchMemoryHit>[] {
+    return conflictsIn(notes.filter((m) => m.status !== 'superseded'), new Set(this.tidyState().agreed));
   }
 
   private logReads(agent: string | undefined, hits: SearchMemoryHit[], now: Date): void {
@@ -819,12 +862,10 @@ export class MemoryStore {
       return [];
     }
     const now = options.now ?? new Date();
-    const all = this.withLock(() => this.prepare(now).listAll(now));
-    const hits = pickRelevant(
-      topic,
-      all.filter((m) => m.zone === 'work' && m.status === 'active' && m.evidence_level !== 'external'),
-      limit,
-    );
+    const work = this.withLock(() => this.prepare(now).listAll(now))
+      .filter((m) => m.zone === 'work' && m.status === 'active' && m.evidence_level !== 'external');
+    const outdated = outdatedBy(this.conflictsAmong(work));
+    const hits = pickRelevant(topic, work.filter((m) => !outdated.has(m)), limit);
     if (options.recordRead !== false) this.logReads(options.agent ?? 'chorus-handoff', hits, now);
     return hits;
   }
@@ -841,6 +882,128 @@ export class MemoryStore {
       rulesBody: loadRulesBody(this.paths.rulesDir),
       shallow,
     };
+  }
+
+  // ---------- 每天整理（规则见 tidy.ts） ----------
+
+  tidyState(): TidyState {
+    return readTidy(this.paths.tidyPath);
+  }
+
+  changeTidy(change: (state: TidyState) => TidyState): void {
+    this.withLock(() => this.saveTidy(change(this.tidyState())));
+  }
+
+  private saveTidy(state: TidyState): void {
+    writeFileAtomic(this.paths.tidyPath, JSON.stringify(state, null, 2) + '\n');
+  }
+
+  /** 合并一字不差的条目，更新常用条目和快照。dryRun 只看不动 */
+  tidy({ now = new Date(), dryRun = false }: { now?: Date; dryRun?: boolean } = {}): TidyRun {
+    const run = this.withLock(() => this.runTidy(now, dryRun));
+    if (!dryRun) this.autoSync();
+    return run;
+  }
+
+  /** 今天还没整理过就整理一次。做不成不连累调用方：记下原因等人看，一天最多试 3 次 */
+  tidyIfDue(now: Date = new Date()): TidyRun | null {
+    const today = tidyDay(now);
+    const due = () => {
+      const { day, failed } = this.tidyState();
+      return day !== today && !(failed?.day === today && failed.times >= TIDY_TRIES);
+    };
+    if (!fs.existsSync(this.paths.workDir) || !due()) return null;
+    try {
+      // 几个窗口同时开工，拿到锁再看一次，别各整理一遍
+      const run = this.withLock(() => (due() ? this.runTidy(now, false) : null));
+      if (run) this.autoSync();
+      return run;
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      console.error(`[chorus memory] 每天整理没做成: ${reason}`);
+      try {
+        this.changeTidy((s) => ({ ...s, failed: { day: today, times: (s.failed?.day === today ? s.failed.times : 0) + 1, reason } }));
+      } catch {
+        // 连状态都写不进，只剩上面那行日志
+      }
+      return null;
+    }
+  }
+
+  private runTidy(now: Date, dryRun: boolean): TidyRun {
+    const db = this.prepare(now);
+    const state = this.tidyState();
+    const all = db.listAll(now);
+    const agreed = new Set(state.agreed);
+    const merged = copiesIn(all.filter((m) => m.status === 'active'))
+      .map(([kept, ...copies]) => ({
+        kept: kept!,
+        gone: copies.filter((m) => m.evidence_level !== 'user_confirmed' && !agreed.has(pairKey(kept!, m))),
+      }))
+      .filter((g) => g.gone.length > 0);
+    if (dryRun) return { merged };
+
+    const save = (record: MemoryRecord) => {
+      writeFileAtomic(record.file_path!, serializeMemoryFile(record));
+      db.upsertMemory(record, record.file_path!, fs.statSync(record.file_path!).mtimeMs);
+    };
+    for (const { kept, gone } of merged) {
+      const best = this.readIndexed(db, kept.id);
+      const copies = gone.flatMap((m) => this.readIndexed(db, m.id) ?? []);
+      if (!best) continue;
+      // 先收掉多余的，再加确认次数：中途断了顶多少算几次，不会多算
+      for (const copy of copies) {
+        save({
+          ...copy,
+          status: 'superseded',
+          superseded_at: formatLocalTimestamps(now).effectiveFrom,
+          superseded_by: kept.id,
+          superseded_reason: '和留下的那条一字不差，每天整理时合并',
+          superseded_by_agent: 'chorus',
+        });
+      }
+      if (best.evidence_level !== 'user_confirmed') save(copies.reduce(absorb, best));
+    }
+
+    const known = new Set(all.map((m) => m.id));
+    const alive = (key: string) => key.split(' ').every((id) => known.has(id));
+    this.saveTidy({
+      ...state,
+      day: tidyDay(now),
+      finishedAt: formatLocalTimestamps(now).createdAt,
+      merged: merged.reduce((n, g) => n + g.gone.length, 0),
+      used: frequent(readJsonLines(this.paths.readsLogPath), now),
+      agreed: joined(state.agreed.filter(alive), merged.flatMap((g) => g.gone.map((m) => pairKey(g.kept, m)))),
+      opinions: Object.fromEntries(Object.entries(state.opinions).filter(([key]) => alive(key))),
+      failed: null,
+    });
+    this.refreshShallowFromDb(db, now);
+    return { merged };
+  }
+
+  /** 等本人拿主意的：说法相反的、可能重复的 */
+  suggestions(now: Date = new Date()): Suggestion[] {
+    if (!fs.existsSync(this.paths.workDir)) return [];
+    const live = this.withLock(() => this.prepare(now).listAll(now)).filter((m) => m.status !== 'superseded');
+    return suggest(live, this.tidyState());
+  }
+
+  /** 本人拿了主意：两条里留 keep，另一条标失效；keep 为 null 是都留着，以后不再提 */
+  settle(ids: readonly [string, string], keep: string | null, actor: string, now: Date = new Date()): void {
+    if (keep !== null) {
+      const kept = ids.includes(keep) ? this.getMemory(keep) : null;
+      if (!kept || kept.status === 'superseded') throw new Error('要留的那条已经不在了，请重新看一遍');
+      const gone = ids.find((id) => id !== keep)!;
+      this.deprecateMemory({ id: gone, reason: `整理时留下了另一条：${kept.summary}`, supersededBy: keep, actorAgent: actor, isAgentCall: false }, now);
+      return;
+    }
+    this.withLock(() => {
+      const db = this.prepare(now);
+      const state = this.tidyState();
+      this.saveTidy({ ...state, agreed: joined(state.agreed, [pairKey({ id: ids[0] }, { id: ids[1] })]) });
+      this.refreshShallowFromDb(db, now);
+    });
+    this.autoSync();
   }
 
   // ---------- 人格管理（Agent 无权经 MCP 修改，仅人类管理） ----------

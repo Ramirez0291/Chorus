@@ -105,16 +105,18 @@ export function extractQueryTokens(query: string): string[] {
 
 /**
  * 构造严格全命中（AND）与宽松回退（OR）的 FTS5 MATCH 查询表达式。
+ * 同一件事的几种说法用 | 隔开，全对上其中一种就算严格命中。
  */
 export function buildFtsMatchQueries(query: string): FtsMatchQueries {
-  const tokens = extractQueryTokens(query);
-  if (tokens.length === 0) {
+  const ways = query
+    .split(/[|｜]/)
+    .map((way) => extractQueryTokens(way).map((token) => `"${token}"`))
+    .filter((tokens) => tokens.length > 0);
+  if (ways.length === 0) {
     return { strictAnd: null, relaxedOr: null };
   }
 
-  const quoted = tokens.map((token) => `"${token}"`);
-  const strictAnd = quoted.join(' AND ');
-  const relaxedOr = quoted.length > 1 ? quoted.join(' OR ') : null;
-
-  return { strictAnd, relaxedOr };
+  const all = [...new Set(ways.flat())];
+  const strictAnd = ways.length === 1 ? all.join(' AND ') : ways.map((way) => `(${way.join(' AND ')})`).join(' OR ');
+  return { strictAnd, relaxedOr: all.length > 1 ? all.join(' OR ') : null };
 }

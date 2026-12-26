@@ -411,6 +411,8 @@ export interface ChorusConfig {
     injectPersonaIntoHandoff: boolean;
     /** 每次交接包最多附带几条工作区软记忆（0..10） */
     handoffMaxMemories: number;
+    /** 每天整理记忆时请哪家看可能重复的条目，空字符串表示不问 */
+    tidyVendor: PanelVendor | '';
   };
   panel: {
     /** 复制命令的开头：auto（PATH 里有 chorus 就用 chorus，否则用 node 加脚本绝对路径）、chorus、node。只能从这三个里选 */
@@ -553,6 +555,35 @@ export interface MemoryStatsView {
   recentMissed: MissedEventView[];
   topReads: TopReadMemoryView[];
   corruptCount: number;
+}
+
+/** 整理时拿不准的一条，只带得出判断要看的几样 */
+export interface TidyItemView {
+  id: string;
+  summary: string;
+  content: string;
+  project: string;
+  zone: 'private' | 'work';
+  evidenceLevel: MemoryItemView['evidenceLevel'];
+  confirmations: number;
+  createdAt: string;
+}
+
+export interface TidyPairView {
+  /** conflict 说法相反；alike 可能是一回事 */
+  kind: 'conflict' | 'alike';
+  why: string;
+  /** 建议留的在前，正好两条 */
+  items: TidyItemView[];
+}
+
+/** 每天整理：最近一次做了什么，还有哪几对等本人拿主意 */
+export interface MemoryTidyView {
+  finishedAt: string | null;
+  merged: number;
+  /** 没整理成、没问成模型的原因 */
+  trouble: string | null;
+  pairs: TidyPairView[];
 }
 
 export interface MemoryOverviewView {

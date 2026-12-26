@@ -9,10 +9,10 @@ using WinRT.Interop;
 
 namespace Chorus.Desktop.Pages;
 
-// 集中本地记忆管理中心：今天（事后账单）· 全部记忆（中日英 FTS5 检索与详情审阅）· 浅层快照（2000 字）· 统计与一键导入。
+// 集中本地记忆管理中心：今天（事后账单）· 全部记忆（中日英 FTS5 检索与详情审阅）· 整理建议 · 浅层快照（2000 字）· 统计与一键导入。
 internal sealed class MemoryPage : PageBase
 {
-    private string _subTab = "all"; // "today" | "all" | "shallow" | "stats"
+    private string _subTab = "all"; // "today" | "all" | "tidy" | "shallow" | "stats"
     private string _query = "";
     private string _zone = "all";
     private string _type = "all";
@@ -20,6 +20,7 @@ internal sealed class MemoryPage : PageBase
     private string _project = "all";
     private string? _selectedId;
     private MemoryOverviewView? _data;
+    private MemoryTidyView? _tidy;
 
     private readonly InfoBar _banner = new() { IsOpen = false, IsClosable = true, Margin = new Thickness(0, 0, 0, 4) };
     private readonly StackPanel _subTabBar = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
@@ -86,10 +87,12 @@ internal sealed class MemoryPage : PageBase
         _subTabBar.Children.Clear();
         var todayN = _data?.Stats.TodayCount ?? 0;
         var totalN = _data?.Stats.Total ?? 0;
+        var tidyN = _tidy?.Pairs.Count ?? 0;
         var tabs = new[]
         {
             ("all", $"全部记忆 ({totalN})"),
             ("today", todayN > 0 ? $"今天 (+{todayN})" : "今天"),
+            ("tidy", tidyN > 0 ? $"整理建议 ({tidyN})" : "整理建议"),
             ("shallow", "浅层快照"),
             ("stats", "统计与导入"),
         };
@@ -127,6 +130,8 @@ internal sealed class MemoryPage : PageBase
 
         var data = await Svc.Call<MemoryOverviewView>("memoryOverview", filterParams);
         _data = data;
+        // 两两比较，条目多了要算一会儿：打开这一页、改过记忆之后算一次，停在「整理建议」时才跟着刷新
+        if (_tidy is null || _subTab == "tidy") _tidy = await Svc.Call<MemoryTidyView>("memoryTidy");
 
         // active_disputed 模式下在前端再滤掉 superseded（默认隐藏已失效，保持清爽）
         var visibleItems = (_subTab == "today" ? data.Today : data.Items)
@@ -155,6 +160,9 @@ internal sealed class MemoryPage : PageBase
 
         switch (_subTab)
         {
+            case "tidy":
+                RenderTidyView(_tidy);
+                break;
             case "shallow":
                 RenderShallowView(data);
                 break;
@@ -381,6 +389,64 @@ internal sealed class MemoryPage : PageBase
         return Ui.Card(body, new Thickness(16, 14, 16, 14));
     }
 
+    // ==================== 整理建议 ====================
+
+    private void RenderTidyView(MemoryTidyView t)
+    {
+        Add(Ui.SectionHeader(
+            "整理建议",
+            t.FinishedAt is null ? "还没整理过" : $"最近一次整理 {Fmt.Relative(t.FinishedAt)}，合并了 {t.Merged} 条一字不差的"));
+        if (t.Trouble is not null)
+        {
+            Add(new InfoBar { Severity = InfoBarSeverity.Warning, Title = "有一步没做成", Message = t.Trouble, IsOpen = true, IsClosable = false });
+        }
+        if (t.Pairs.Count == 0)
+        {
+            Add(Ui.Empty("\uE73E", "没有要你拿主意的", "每天第一次开工时整理一遍：一字不差的自动合并，说法相反的和可能重复的列在这里，等你来定。"));
+            return;
+        }
+        foreach (var p in t.Pairs) Add(TidyPairCard(p));
+    }
+
+    private FrameworkElement TidyPairCard(TidyPairView p)
+    {
+        var ids = p.Items.Select(m => m.Id).ToList();
+        var bothBtn = new Button { Content = "都留着", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+        ToolTipService.SetToolTip(bothBtn, "两条都有用，以后不再提这一对");
+        bothBtn.Click += async (_, _) => await RunActionAsync("memorySettle", new { ids }, "两条都留着，以后不再提");
+
+        var sides = new Grid { ColumnSpacing = 10 };
+        foreach (var m in p.Items)
+        {
+            sides.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var side = TidySide(m, ids);
+            Grid.SetColumn(side, sides.Children.Count);
+            sides.Children.Add(side);
+        }
+
+        var kind = p.Kind == "conflict" ? Ui.Badge("说法相反", Tone.Caution) : Ui.Badge("可能重复", Tone.Accent);
+        return Ui.Card(Ui.V(10, Ui.Split(kind, bothBtn), Ui.Text(p.Why), sides), new Thickness(14, 12, 14, 12));
+    }
+
+    private FrameworkElement TidySide(TidyItemView m, List<string> ids)
+    {
+        var keepBtn = new Button { Content = "留这条", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+        ToolTipService.SetToolTip(keepBtn, "另一条标为失效，原文件保留");
+        keepBtn.Click += async (_, _) => await RunActionAsync("memorySettle", new { ids, keep = m.Id }, "留下了这条，另一条已标失效（原文件保留）");
+
+        var meta = Ui.Meta(
+            Fmt.EvidenceLevel(m.EvidenceLevel),
+            $"确认 {m.Confirmations} 次",
+            string.IsNullOrEmpty(m.Project) ? "通用" : m.Project,
+            m.Zone == "private" ? Fmt.MemoryZone(m.Zone) : null,
+            Fmt.Relative(m.CreatedAt));
+        return Ui.Card(Ui.V(8,
+            Ui.Strong(m.Summary),
+            m.Content.Trim() != m.Summary.Trim() ? Ui.Text(m.Content, "SecondaryText", select: true, maxLines: 8) : null,
+            Ui.Caption(meta),
+            keepBtn), new Thickness(12, 10, 12, 10));
+    }
+
     // ==================== 浅层快照 ====================
 
     private void RenderShallowView(MemoryOverviewView data)
@@ -549,6 +615,7 @@ internal sealed class MemoryPage : PageBase
         var zone = (zoneBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "work";
         var type = (typeBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "decision";
 
+        _tidy = null;
         try
         {
             if (existing is null)
@@ -623,7 +690,9 @@ internal sealed class MemoryPage : PageBase
             var prefix = dryRun ? "导入预演完成（未写入）" : "导入完成";
             var msg = $"识别格式：{r.DetectedKind} · 记忆 {r.ImportedCount} 条（重复跳过 {r.SkippedDuplicates.Count}，密钥拦截 {r.SkippedSecrets.Count}）· 人格 {r.ImportedPersonas.Count} 个 · 规则 {r.ImportedRules.Count} 条";
             ShowBanner(r.SkippedSecrets.Count > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success, prefix, msg);
-            if (!dryRun) await Refresh(force: true);
+            if (dryRun) return;
+            _tidy = null;
+            await Refresh(force: true);
         }
         catch (Exception ex)
         {
@@ -636,6 +705,7 @@ internal sealed class MemoryPage : PageBase
         try
         {
             await Svc.Call<object>(method, payload);
+            _tidy = null;
             ShowBanner(InfoBarSeverity.Success, successTitle, "");
             await Refresh(force: true);
         }

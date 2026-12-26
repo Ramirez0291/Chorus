@@ -177,6 +177,10 @@ export interface SearchMemoryHit {
   effective_from: string;
   created_at: string;
   score: number;
+  /** 检索时：没有一条全对上，这条只对上了一部分词 */
+  partial?: boolean;
+  /** 检索时：后来有一条点名换掉了它，还没人把它标失效 */
+  replaced_by?: { id: string; summary: string };
 }
 
 export interface MissedMemoryEvent {

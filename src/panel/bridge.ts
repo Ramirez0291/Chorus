@@ -29,6 +29,7 @@ export const BRIDGE_PROTOCOL = 1;
 const MAX_LINE_CHARS = 1_000_000;
 const TASK_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const QUOTA_WAIT_MS = 750;
+const TIDY_CHECK_MS = 60_000;
 
 export interface BridgeOptions {
   home?: string;
@@ -224,6 +225,8 @@ export async function runBridge(opts: BridgeOptions): Promise<void> {
     ['memoryRestore', (p) => memoryCtrl.restoreMemory(p)],
     ['memoryMarkDisputed', (p) => memoryCtrl.markDisputed(p)],
     ['memoryDelete', (p) => memoryCtrl.deleteMemory(p)],
+    ['memoryTidy', () => memoryCtrl.tidy()],
+    ['memorySettle', (p) => memoryCtrl.settle(p)],
     ['memoryRebuildIndex', () => memoryCtrl.rebuildIndex()],
     ['memoryRefreshShallow', () => memoryCtrl.refreshShallow()],
     ['memoryUpdateSettings', (p) => memoryCtrl.updateMemorySettings(p)],
@@ -341,8 +344,14 @@ export async function runBridge(opts: BridgeOptions): Promise<void> {
 
   // 库有新提交、设置文件被改、或者过了半分钟（审批倒计时会自己过期），rev 都会变：变了就推一次 changed
   let lastRev = '';
+  let tidyCheckedAt = 0;
   const tick = (): void => {
     try {
+      const at = now().getTime();
+      if (at - tidyCheckedAt >= TIDY_CHECK_MS) {
+        tidyCheckedAt = at;
+        memoryCtrl.tidyIfDue();
+      }
       const rev = views.rev(configPath(home));
       if (rev === lastRev) return;
       lastRev = rev;

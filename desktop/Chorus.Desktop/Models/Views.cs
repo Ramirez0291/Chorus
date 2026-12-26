@@ -553,6 +553,37 @@ public sealed class MemoryStatsView
     public int CorruptCount { get; set; }
 }
 
+/// <summary>整理时拿不准的一条，只带得出判断要看的几样</summary>
+public sealed class TidyItemView
+{
+    public string Id { get; set; } = "";
+    public string Summary { get; set; } = "";
+    public string Content { get; set; } = "";
+    public string Project { get; set; } = "";
+    public string Zone { get; set; } = "work";
+    public string EvidenceLevel { get; set; } = "agent_inferred";
+    public int Confirmations { get; set; } = 1;
+    public string CreatedAt { get; set; } = "";
+}
+
+public sealed class TidyPairView
+{
+    /// <summary>conflict 说法相反；alike 可能是一回事</summary>
+    public string Kind { get; set; } = "alike";
+    public string Why { get; set; } = "";
+    /// <summary>建议留的在前，正好两条</summary>
+    public List<TidyItemView> Items { get; set; } = new();
+}
+
+/// <summary>每天整理：最近一次做了什么，还有哪几对等本人拿主意</summary>
+public sealed class MemoryTidyView
+{
+    public string? FinishedAt { get; set; }
+    public int Merged { get; set; }
+    public string? Trouble { get; set; }
+    public List<TidyPairView> Pairs { get; set; } = new();
+}
+
 public sealed class MemoryOverviewView
 {
     public string MemoryDir { get; set; } = "";

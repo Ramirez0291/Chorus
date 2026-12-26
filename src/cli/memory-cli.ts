@@ -15,6 +15,7 @@ import {
 } from '../memory/schema.js';
 import { MemoryStore } from '../memory/store.js';
 import { agentDisplayName, buildMcpSetupGuide } from '../memory/sync-instructions.js';
+import { tidyCommand } from './tidy-cli.js';
 
 export interface MemoryCliValues {
   json?: boolean;
@@ -49,6 +50,7 @@ export interface MemoryCliValues {
   enabled?: string;
   sync?: boolean;
   title?: string;
+  ask?: string;
 }
 
 function need<T>(v: T | undefined, name: string): T {
@@ -271,12 +273,13 @@ export async function runMemoryCliCommand(
           ),
         );
         out(values.json, hits, () =>
-          hits
-            .map(
+          [
+            ...(hits[0]?.partial ? ['没有一条全对上，这些只对上了一部分词：'] : []),
+            ...hits.map(
               (h) =>
-                `[${h.id}] (${h.zone}/${h.type}, trust=${h.trust_score}${h.project ? `, ${h.project}` : ''}) ${h.summary}`,
-            )
-            .join('\n') || '（没有匹配的记忆）',
+                `[${h.id}] (${h.zone}/${h.type}, trust=${h.trust_score}${h.project ? `, ${h.project}` : ''}) ${h.summary}${h.replaced_by ? `（可能已经过时，见 ${h.replaced_by.id}）` : ''}`,
+            ),
+          ].join('\n') || '（没有匹配的记忆。换个说法试试，几种说法可以用 | 隔开："手机端 金额 | 窄屏 价格"）',
         );
         return 0;
       }
@@ -375,6 +378,15 @@ export async function runMemoryCliCommand(
         return 0;
       }
 
+      case 'tidy': {
+        const store = new MemoryStore({ chorusHome: home });
+        try {
+          return await tidyCommand(store, home, { dryRun: values['dry-run'], ask: values.ask, json: values.json });
+        } finally {
+          store.close();
+        }
+      }
+
       case 'rebuild-index': {
         const count = withMemoryStore(home, (s) => s.rebuildIndex());
         out(values.json, { indexed: count }, () => `已全量重建记忆检索索引：共 ${count} 条`);
@@ -412,7 +424,7 @@ export async function runMemoryCliCommand(
       default:
         throw new ChorusError(
           'invalid_input',
-          `未知子命令 memory ${sub ?? ''}（可用：init / write / list / search / get / confirm / deprecate / restore / move / delete / missed / shallow / stats / rebuild-index / import）`,
+          `未知子命令 memory ${sub ?? ''}（可用：init / write / list / search / get / confirm / deprecate / restore / move / delete / tidy / missed / shallow / stats / rebuild-index / import）`,
         );
     }
   }

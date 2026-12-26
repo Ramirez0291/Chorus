@@ -20,6 +20,7 @@ const TRIGGER: Record<string, string> = {
   relay: '接力派遣',
   wake: '叫醒来看留言',
   reply: '收到回复，接着干',
+  tidy: '整理记忆，请它看看',
 };
 
 export function auditLabel(event: string, detailRaw: unknown, dispatchId: number | null): { label: string; tone: Tone } {

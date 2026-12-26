@@ -17,12 +17,14 @@ import {
 } from '../memory/schema.js';
 import { MemoryStore } from '../memory/store.js';
 import { agentDisplayName } from '../memory/sync-instructions.js';
+import { troubleOf } from '../memory/tidy.js';
 import { detectedClients, registerClient } from './connect.js';
 import type {
   DoctorReportView,
   ImportMemoryReportView,
   MemoryItemView,
   MemoryOverviewView,
+  MemoryTidyView,
   PersonasOverviewView,
   SyncResultItemView,
 } from './types.js';
@@ -327,6 +329,42 @@ export class MemoryBridgeController {
     const deleted = this.store.deleteMemory(id, this.now());
     if (!deleted) throw new ChorusError('not_found', `未找到记忆 ${id}`);
     return { deleted, id };
+  }
+
+  /** 桌面应用开着也算开工：今天还没整理就整理一次。只跑规则，从这里不会去问模型 */
+  tidyIfDue(): void {
+    this.store.tidyIfDue(this.now());
+  }
+
+  tidy(): MemoryTidyView {
+    const state = this.store.tidyState();
+    return {
+      finishedAt: state.finishedAt,
+      merged: state.merged,
+      trouble: troubleOf(state),
+      pairs: this.store.suggestions(this.now()).map(({ kind, why, items }) => ({
+        kind,
+        why,
+        items: items.map((m) => ({
+          id: m.id,
+          summary: m.summary,
+          content: m.content,
+          project: m.project,
+          zone: m.zone,
+          evidenceLevel: m.evidence_level,
+          confirmations: m.confirmations,
+          createdAt: m.created_at,
+        })),
+      })),
+    };
+  }
+
+  /** 本人在桌面上拿了主意：留 keep，另一条标失效；没给 keep 是两条都留着，以后不再提 */
+  settle(p: Params): MemoryTidyView {
+    const [a, b, ...more] = optStrArray(p, 'ids') ?? [];
+    if (!a || !b || more.length) throw Object.assign(new ChorusError('invalid_input', 'ids 要正好两条'), { field: 'ids' });
+    this.store.settle([a, b], optStr(p, 'keep', 120) ?? null, 'desktop', this.now());
+    return this.tidy();
   }
 
   rebuildIndex(): { indexed: number } {
