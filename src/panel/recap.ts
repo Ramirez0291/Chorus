@@ -1,3 +1,4 @@
+import { hasColumn } from '../core/db.js';
 import type { ReadOnlyDb } from './readonly.js';
 import type { Workflow } from '../core/workflow.js';
 
@@ -5,6 +6,9 @@ import type { Workflow } from '../core/workflow.js';
 // Keep old, ungrouped tasks visible and never consume notifications.
 export function recap(db: ReadOnlyDb, now: Date, days: number, limit = 100) {
   const since = new Date(now.getTime() - days * 86400000).toISOString();
+  const conn = db.open();
+  // A note to a colleague is not a question for the user. Older databases have no recipient yet.
+  const mail = conn !== null && hasColumn(conn, 'board_entries', 'recipient');
   const rows = db.all(`
     WITH events AS (
       SELECT created_at at, task_id, NULL dispatch_id, 'plan' kind, coordinator actor, goal body, '' status, task_id uid
@@ -19,7 +23,7 @@ export function recap(db: ReadOnlyDb, now: Date, days: number, limit = 100) {
       SELECT a.ts,a.task_id,a.dispatch_id,'finish',d.vendor,json_extract(a.detail_json,'$.reason'),'unknown','u'||a.id
       FROM audit_log a JOIN dispatches d ON d.dispatch_id=a.dispatch_id WHERE a.event='marked_unknown' AND a.ts >= ?
       UNION ALL
-      SELECT created_at,task_id,dispatch_id,kind,author,body,status,entry_id FROM board_entries WHERE created_at >= ?
+      SELECT created_at,task_id,dispatch_id,${mail ? "CASE WHEN recipient IS NULL THEN kind ELSE 'message' END,author,CASE WHEN recipient IS NULL THEN body ELSE '写给 '||recipient||'：'||body END" : 'kind,author,body'},status,entry_id FROM board_entries WHERE created_at >= ?
       UNION ALL
       SELECT created_at,task_id,dispatch_id,'approval','',action,status,approval_id FROM approvals WHERE created_at >= ?
       UNION ALL

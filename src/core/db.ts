@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   active_dispatch_id INTEGER,
   circuit_reset_after INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  window_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS dispatches (
@@ -67,7 +68,8 @@ CREATE TABLE IF NOT EXISTS board_entries (
   refs_json TEXT NOT NULL DEFAULT '[]',
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','resolved','superseded')),
   author TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  recipient TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_board_task ON board_entries(task_id, seq);
 
@@ -107,6 +109,27 @@ CREATE TABLE IF NOT EXISTS notifications (
   delivered_at TEXT
 );
 
+-- 主窗口：一个 MCP 进程算一个窗口。通知归协调它的那个窗口，门铃也按窗口敲
+CREATE TABLE IF NOT EXISTS windows (
+  window_id TEXT PRIMARY KEY,
+  agent TEXT NOT NULL,
+  session_id TEXT,
+  pid INTEGER NOT NULL,
+  host_pid INTEGER,
+  project TEXT,
+  opened_at TEXT NOT NULL,
+  closed_at TEXT,
+  waiter TEXT
+);
+
+-- 门铃记录：同一件事对同一个窗口只敲一次
+CREATE TABLE IF NOT EXISTS rings (
+  window_id TEXT NOT NULL,
+  key TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  PRIMARY KEY (window_id, key)
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts TEXT NOT NULL,
@@ -120,6 +143,28 @@ CREATE INDEX IF NOT EXISTS idx_audit_dispatch ON audit_log(dispatch_id, event);
 CREATE INDEX IF NOT EXISTS idx_audit_event ON audit_log(event, id);
 CREATE INDEX IF NOT EXISTS idx_dispatches_status ON dispatches(status, task_id);
 `;
+
+// 同一版本里后补的可空列。旧进程的 SQL 都写明了列名，读写不受影响，所以不升 SCHEMA_VERSION，老库也不用删。
+const ADDED_COLUMNS: ReadonlyArray<readonly [table: string, column: string]> = [
+  ['tasks', 'window_id'],
+  ['board_entries', 'recipient'],
+];
+
+export function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
+  return db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, column) !== undefined;
+}
+
+function addMissingColumns(db: DatabaseSync): void {
+  for (const [table, column] of ADDED_COLUMNS) {
+    if (hasColumn(db, table, column)) continue;
+    try {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+    } catch (err) {
+      // 两个进程同时升级老库：另一个刚加上
+      if (!hasColumn(db, table, column)) throw err;
+    }
+  }
+}
 
 export function openDatabase(dbPath: string): DatabaseSync {
   if (dbPath !== ':memory:') mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -138,5 +183,6 @@ export function openDatabase(dbPath: string): DatabaseSync {
     db.close();
     throw new Error(`chorus.db schema_version=${row.value}，当前代码需要 ${SCHEMA_VERSION}。原型阶段不做迁移，请备份后删除 ${dbPath}。`);
   }
+  addMissingColumns(db);
   return db;
 }

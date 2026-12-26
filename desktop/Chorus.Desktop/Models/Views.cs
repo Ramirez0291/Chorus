@@ -126,6 +126,8 @@ public sealed class BoardEntryView
     public List<string> Refs { get; set; } = new();
     public string Status { get; set; } = "open";
     public string Author { get; set; } = "";
+    /// <summary>写给哪个 worker 的留言；写给所有人的为 null</summary>
+    public string? To { get; set; }
     public long? DispatchId { get; set; }
     public string CreatedAt { get; set; } = "";
 }

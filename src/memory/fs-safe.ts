@@ -33,15 +33,16 @@ function readLockToken(lockPath: string): string | null {
 /**
  * 原子写文件：同目录独占创建随机临时文件再 rename 替换，避免半截文件与符号链接覆盖。
  * Windows 上杀毒软件或索引服务短暂占用时重试。
+ * mode 用来保住原文件的权限：换上去的是新文件，不写就是系统默认权限。
  */
-export function writeFileAtomic(filePath: string, content: string): void {
+export function writeFileAtomic(filePath: string, content: string, mode?: number): void {
   const resolved = path.resolve(filePath);
   assertSafeWritePath(resolved);
   fs.mkdirSync(path.dirname(resolved), { recursive: true });
 
   const tmpPath = `${resolved}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', flag: 'wx' });
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', flag: 'wx', mode });
     for (let attempt = 1; ; attempt++) {
       try {
         fs.renameSync(tmpPath, resolved);

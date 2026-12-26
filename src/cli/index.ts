@@ -8,12 +8,17 @@ import { effectiveRun, loadConfig, selectRoute } from '../core/config.js';
 import { buildHandoff } from '../core/context.js';
 import { defaultHome } from '../core/db.js';
 import { recordActivity } from '../core/activity.js';
+import { resolveWorker } from '../core/mail.js';
+import { insideWorker } from '../core/proc.js';
 import { ChorusStore } from '../core/store.js';
+import { peersOf } from '../core/workflow.js';
 import { BOARD_KINDS, ChorusError, VENDORS, type BoardKind, type DispatchMode, type Vendor } from '../core/types.js';
 import { readRunSpec, startDetached, type RunSpec } from '../detach.js';
+import { passBaton, ringWorker } from '../relay.js';
 import { executeDispatch, runDispatch, scanOrphans, type RunnerDeps } from '../runner.js';
 import { FlowService, type FlowExportFormat } from '../flow/index.js';
 import { runMemoryCliCommand } from './memory-cli.js';
+import { hookCommand, waitAsHook, waitInShell, workflowCommand } from './relay-cli.js';
 
 const VERSION = '0.2.0';
 
@@ -49,7 +54,8 @@ Agent 人格与全局规则
   chorus task brief <task>                 换窗口接管时看：硬约束、最新进展、未决问题、产物
   chorus task claim <task> --window NAME   把协调权交给当前主窗口
   chorus task close <task> [--status done|cancelled]
-  chorus post <task> --kind KIND --body TEXT [--ref R]... [--author NAME]
+  chorus post <task> --kind KIND --body TEXT [--ref R]... [--author NAME] [--to WORKER]
+                                           --to 写给指定的 worker（步骤编号，或 codex / claude / agy），它会续着会话醒来
   chorus search <task> <query> [--top N]   最多 5 条
   chorus visit <entry>...                  最多 10 条
   chorus mark <entry> --status resolved|superseded|open
@@ -60,7 +66,15 @@ Agent 人格与全局规则
                   [--timeout 20m] [--max-tokens N] [--idem KEY] [--replace] [--detach]
   chorus preview <task> --vendor V [--profile P]   只看交接包，不派遣
   chorus status <task> | abandon <task> <dispatch> | reconcile <task> <dispatch> --outcome succeeded|failed
-  chorus reset-circuit <task> | approvals | approve <id> | deny <id> | notifications | audit <task> | scan | adapters
+  chorus reset-circuit <task> | approvals | approve <id> | deny <id> | audit <task> | scan | adapters
+  chorus notifications [--task ID] [--window NAME]   取走没人认领的通知；留给主窗口的只看不取
+
+协作计划与接力（就绪的只读步骤自己启动，写入步骤等你）
+  chorus workflow [list] | status <plan> | run <plan> <step>... [--allow-write] | close <plan>
+  chorus hook claude [--remove] [--dry-run]  给 Claude Code 装门铃：派出去的活有动静，就叫醒空闲的主窗口
+  chorus wait <plan|task>... [--timeout 10m] 在终端里等动静，给没有门铃的 codex / agy 窗口用
+
+服务
   chorus mcp [--agent NAME]                以 stdio 启动统一 MCP 服务（协作 chorus_* + 记忆 memory_*）
   chorus bridge                            桌面应用的数据通道（标准输入输出上的 JSON 行，不开端口）
   chorus flow [projects] [--project DIR] [--task ID] [--days N] [--export svg|html|mermaid|json]
@@ -85,6 +99,10 @@ const OPTIONS = {
   body: { type: 'string' },
   ref: { type: 'string', multiple: true },
   author: { type: 'string' },
+  to: { type: 'string' },
+  hook: { type: 'boolean' },
+  remove: { type: 'boolean' },
+  'allow-write': { type: 'boolean' },
   top: { type: 'string' },
   vendor: { type: 'string' },
   mode: { type: 'string' },
@@ -211,6 +229,13 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
+  if (cmd === 'wait' && values.hook) return waitAsHook(home);
+  if (cmd === 'hook') {
+    const { result, text } = hookCommand(home, sub, { remove: values.remove, dryRun: values['dry-run'] });
+    out(values, result, () => text);
+    return 0;
+  }
+
   const memExit = await runMemoryCliCommand(cmd, sub, rest, values, home);
   if (memExit !== null) {
     return memExit;
@@ -303,14 +328,18 @@ export async function main(argv: string[]): Promise<number> {
       case 'post': {
         const kind = need(values.kind, '--kind') as BoardKind;
         if (!BOARD_KINDS.includes(kind)) throw new ChorusError('invalid_input', `--kind 只能是 ${BOARD_KINDS.join(' / ')}`);
+        const taskId = need(sub, '<task>');
+        const to = values.to ? resolveWorker(store, taskId, values.to) : null;
         const e = store.postEntry({
-          taskId: need(sub, '<task>'),
+          taskId,
           kind,
           body: need(values.body, '--body'),
           refs: values.ref ?? [],
           author: values.author ?? process.env.CHORUS_AUTHOR ?? 'human',
+          to,
         });
-        out(values, e, () => e.entryId);
+        const rung = to ? ringWorker(store, home, to, undefined, insideWorker()) : null;
+        out(values, rung ? { ...e, delivery: rung.note, wokenDispatchId: rung.dispatchId } : e, () => (rung ? `${e.entryId}  ${rung.note}` : e.entryId));
         return 0;
       }
       case 'search': {
@@ -325,14 +354,15 @@ export async function main(argv: string[]): Promise<number> {
       }
       case 'mark': {
         const e = store.setEntryStatus(need(sub, '<entry>'), need(values.status, '--status') as never);
-        out(values, e, () => `${e.entryId} → ${e.status}`);
+        const relay = passBaton(store, home, e.taskId);
+        out(values, e, () => [`${e.entryId} → ${e.status}`, ...relay].join('\n'));
         return 0;
       }
 
       case 'preview': {
         const taskId = need(sub, '<task>');
         const vendor = vendorOf(values.vendor);
-        const p = buildHandoff(store, { taskId, dispatchId: 0, vendor, profile: values.profile, workdir: '(派遣时决定)', maxTokens: values['max-tokens'] ? Number(values['max-tokens']) : undefined });
+        const p = buildHandoff(store, { taskId, dispatchId: 0, vendor, profile: values.profile, workdir: '(派遣时决定)', maxTokens: values['max-tokens'] ? Number(values['max-tokens']) : undefined, peers: peersOf(store, taskId, vendor) });
         out(values, p, () => `<!-- mode=${p.mode} tokens≈${p.estimatedTokens} included=${p.includedEntryIds.join(',')} dropped=${p.droppedEntryIds.join(',')} -->\n${p.text}`);
         return 0;
       }
@@ -356,6 +386,7 @@ export async function main(argv: string[]): Promise<number> {
           return 0;
         }
         const r = await runDispatch(store, { taskId, vendor, mode, profile: values.profile, idemKey: values.idem, replace: values.replace, ...spec }, makeDeps(home, spec.model, spec.effort));
+        if (!r.reused) r.notes.push(...passBaton(store, home, taskId));
         out(values, r, () => {
           const d = r.dispatch;
           const lines = [`d${d.dispatchId} ${d.vendor}/${d.mode} → ${d.status}（交接包 ${r.handoffMode ?? '-'}${r.resumed ? '，已续上原生会话' : ''}）`];
@@ -373,6 +404,8 @@ export async function main(argv: string[]): Promise<number> {
         const dispatchId = Number(need(sub, '<dispatch>'));
         const spec = readRunSpec(home, dispatchId);
         const r = await executeDispatch(store, dispatchId, spec, makeDeps(home, spec.model, spec.effort));
+        // 收尾时顺手看一眼计划：该谁接手就叫谁
+        r.notes.push(...passBaton(store, home, r.dispatch.taskId));
         console.log(JSON.stringify({ status: r.dispatch.status, summary: r.dispatch.summary, error: r.dispatch.error, notes: r.notes }));
         return 0;
       }
@@ -394,7 +427,8 @@ export async function main(argv: string[]): Promise<number> {
         const outcome = need(values.outcome, '--outcome');
         if (outcome !== 'succeeded' && outcome !== 'failed') throw new ChorusError('invalid_input', '--outcome 只能是 succeeded 或 failed');
         const d = store.reconcileDispatch(need(sub, '<task>'), Number(need(rest[0], '<dispatch>')), outcome, values.note);
-        out(values, d, () => `d${d.dispatchId} → ${d.status}`);
+        const relay = passBaton(store, home, d.taskId);
+        out(values, d, () => [`d${d.dispatchId} → ${d.status}`, ...relay].join('\n'));
         return 0;
       }
       case 'reset-circuit': {
@@ -426,13 +460,30 @@ export async function main(argv: string[]): Promise<number> {
           by = { actor: 'human' as const, name: process.env.CHORUS_HUMAN ?? process.env.USERNAME ?? process.env.USER ?? 'human', via: 'cli-tty' };
         }
         const a = store.decideApproval(approvalId, decision, by);
-        out(values, a, () => `${a.approvalId} → ${a.status}`);
+        const relay = passBaton(store, home, a.taskId);
+        out(values, a, () => [`${a.approvalId} → ${a.status}`, ...relay].join('\n'));
         return 0;
       }
       case 'notifications': {
-        const list = store.pullNotifications({ taskId: values.task });
-        out(values, list, () => list.map((n) => `${n.createdAt}  ${n.kind.padEnd(9)} ${n.taskId}  ${n.message}`).join('\n') || '（没有新通知）');
+        // 终端里只取走没人认领的（或 --window 点名的）；留给主窗口的给看不取，它要靠这些接着干活
+        const reader = { agent: values.window?.trim() || 'human' };
+        const mine = store.pullNotifications({ taskId: values.task, reader, peek: insideWorker() });
+        const others = values.task ? [] : store.unread(store.unreadElsewhere(reader).map((o) => o.taskId));
+        const list = [...mine, ...others].sort((a, b) => a.notifId - b.notifId);
+        out(values, list, () =>
+          list.map((n) => `${n.createdAt}  ${n.kind.padEnd(9)} ${n.taskId}  ${n.message}${n.deliveredAt ? '' : `（留给 ${store.getTask(n.taskId).coordinator}，没有取走）`}`).join('\n') || '（没有新通知）',
+        );
         return 0;
+      }
+      case 'workflow': {
+        const { data, text } = workflowCommand(store, home, sub, rest, values['allow-write']);
+        out(values, data, () => text);
+        return 0;
+      }
+      case 'wait': {
+        const heard = await waitInShell(store, home, [sub, ...rest].filter((x): x is string => !!x), parseDuration(values.timeout));
+        out(values, { why: heard.why, text: heard.text }, () => heard.text);
+        return heard.code;
       }
       case 'audit': {
         const list = store.auditLog({ taskId: need(sub, '<task>'), event: values.event });

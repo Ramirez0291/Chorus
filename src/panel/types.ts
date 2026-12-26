@@ -85,14 +85,14 @@ export interface DispatchView {
   staleRejections: number;
 }
 
-export type AttentionKind = 'approval' | 'question' | 'failed' | 'unknown' | 'circuit_open';
+export type AttentionKind = 'approval' | 'question' | 'failed' | 'unknown' | 'circuit_open' | 'stalled';
 
 /** 「需要你」里的一项。处理办法永远是终端命令，应用里不能把它关掉。 */
 export interface AttentionItem {
-  /** 稳定 id：approval:a_xxx / question:E12 / failed:d6 / unknown:d7 / circuit:t_xxx */
+  /** 稳定 id：approval:a_xxx / question:E12 / failed:d6 / unknown:d7 / circuit:t_xxx / stalled:第几次:停下的时刻:计划编号 */
   key: string;
   kind: AttentionKind;
-  /** approval、question、unknown 为 caution；failed、circuit_open 为 critical */
+  /** approval、question、unknown、stalled 为 caution；failed、circuit_open 为 critical */
   tone: 'caution' | 'critical';
   taskId: string;
   taskTitle: string;
@@ -146,6 +146,8 @@ export interface BoardEntryView {
   refs: string[];
   status: 'open' | 'resolved' | 'superseded';
   author: string;
+  /** 写给哪个 worker 的留言；写给所有人的为 null */
+  to: string | null;
   dispatchId: number | null;
   createdAt: string;
 }
@@ -392,6 +394,10 @@ export interface ChorusConfig {
     maxTokens: number;
     /** 各家默认模型，空字符串表示用 CLI 自己的默认 */
     models: Record<PanelVendor, string>;
+    /** 自动接力：就绪的只读步骤自己启动，被点名的 worker 自己醒。写入步骤从不自动启动 */
+    autoRelay: boolean;
+    /** 每份协作计划最多派几次，到了就不再自动启动 */
+    maxPerPlan: number;
   };
   routing: Record<RouteTier, ModelRoute>;
   approvals: {

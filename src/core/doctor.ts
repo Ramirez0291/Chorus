@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { runProcess } from '../adapters/process.js';
+import { claudeHookState } from '../hook.js';
 import { MemoryStore } from '../memory/store.js';
 import { adapterInfo } from '../panel/env.js';
 import type { DoctorCheckView, DoctorReportView } from '../panel/types.js';
@@ -68,6 +69,22 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorReportVie
           ? `已安装（${a.version ?? a.bin}）`
           : `未在 PATH 中找到 \`${a.bin}\``,
         fixHint: a.available ? null : `若计划调度 ${a.vendor}，请安装并登录对应的原生 CLI。`,
+      });
+    }
+    if (adapters.some((a) => a.vendor === 'claude' && a.available)) {
+      const bell = claudeHookState(home);
+      checks.push({
+        id: 'claude-doorbell',
+        category: 'agents',
+        title: 'Claude Code 门铃',
+        status: bell === 'installed' ? 'ok' : 'warn',
+        detail:
+          bell === 'installed'
+            ? '已装好：派出去的活有动静，空闲的主窗口会自己醒来'
+            : bell === 'outdated'
+              ? '装过，但现在不会响（Node、Chorus 或数据目录换了地方，或者设置里停用了全部钩子）'
+              : '还没装：派出去的活做完后，要你问一句，主窗口才会去看',
+        fixHint: bell === 'installed' ? null : '运行 chorus hook claude（会改 Claude Code 的 settings.json，先备份）',
       });
     }
   }

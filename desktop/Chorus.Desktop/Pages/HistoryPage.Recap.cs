@@ -133,6 +133,7 @@ internal sealed partial class HistoryPage
             "decision" => (i.Status == "approved" ? "已批准" : "已拒绝", Tone.Neutral),
             "contract" => ("任务规则", Tone.Neutral),
             "artifact_ref" => ("交付成果", Tone.Accent),
+            "message" => ("同事留言", Tone.Neutral),
             "question" => (i.Status == "open" ? "等待回答" : "已处理", Tone.Caution),
             _ => ("进展", Tone.Accent),
         };

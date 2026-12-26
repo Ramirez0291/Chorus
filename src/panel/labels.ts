@@ -14,6 +14,14 @@ const OUTCOME: Record<string, string> = {
   start_failed: '没能启动',
 };
 
+const REPORT: Record<string, string> = { done: '做完了', question: '有问题', failed: '没做成' };
+
+const TRIGGER: Record<string, string> = {
+  relay: '接力派遣',
+  wake: '叫醒来看留言',
+  reply: '收到回复，接着干',
+};
+
 export function auditLabel(event: string, detailRaw: unknown, dispatchId: number | null): { label: string; tone: Tone } {
   const d = obj(detailRaw);
   const dn = dispatchId !== null ? `d${dispatchId}` : '';
@@ -25,7 +33,11 @@ export function auditLabel(event: string, detailRaw: unknown, dispatchId: number
     case 'coordination_claimed':
       return { label: `协调权从 ${String(d.from ?? '?')} 交给 ${String(d.to ?? '?')}`, tone: 'data' };
     case 'dispatch_created':
-      return { label: `新建派遣 ${dn}（${String(d.vendor ?? '?')} ${d.mode === 'write' ? '写' : '读'}）`, tone: 'data' };
+      return { label: `${TRIGGER[String(d.trigger ?? '')] ?? '新建派遣'} ${dn}（${String(d.vendor ?? '?')} ${d.mode === 'write' ? '写' : '读'}）`, tone: 'data' };
+    case 'auto_relay':
+      return { label: `上一步做完，自动启动了 ${String(d.step ?? '')}（${dn}）`, tone: 'data' };
+    case 'relay_stopped':
+      return { label: `自动接力停下：${String(d.message ?? '')}`, tone: 'caution' };
     case 'dispatch_claimed':
       return { label: `runner 领取了 ${dn}`, tone: 'data' };
     case 'runner_detached':
@@ -48,6 +60,8 @@ export function auditLabel(event: string, detailRaw: unknown, dispatchId: number
     }
     case 'dispatch_reported':
       return d.outcome === 'succeeded' ? { label: `${dn} 成功`, tone: 'nominal' } : { label: `${dn} 失败`, tone: 'critical' };
+    case 'workflow_report':
+      return { label: `worker 交了回报（${REPORT[String(d.status ?? '')] ?? '没按协议'}）`, tone: 'data' };
     case 'report_missing':
       return { label: 'worker 没按协议给回报', tone: 'caution' };
     case 'resume_failed':

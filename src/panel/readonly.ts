@@ -10,7 +10,8 @@ export class ReadOnlyDb {
 
   constructor(readonly dbPath: string) {}
 
-  private open(): DatabaseSync | null {
+  /** 库还不存在时是 null */
+  open(): DatabaseSync | null {
     if (this.db) return this.db;
     if (!existsSync(this.dbPath)) return null;
     const db = new DatabaseSync(this.dbPath, { readOnly: true });

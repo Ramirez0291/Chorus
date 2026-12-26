@@ -3,6 +3,7 @@ import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { openDatabase, resolveDbPath } from './db.js';
+import { isAlive } from './proc.js';
 import {
   BOARD_BODY_MAX,
   BOARD_KINDS,
@@ -20,6 +21,7 @@ import {
   type BoardEntry,
   type BoardHit,
   type BoardKind,
+  type ChorusWindow,
   type ConfirmDeliveryInput,
   type CreateDispatchInput,
   type CreateTaskInput,
@@ -30,8 +32,10 @@ import {
   type EntryStatus,
   type Notification,
   type NotifyInput,
+  type OpenWindowInput,
   type PostEntryInput,
   type ProviderSession,
+  type Reader,
   type RequestApprovalInput,
   type StoreOptions,
   type Task,
@@ -43,6 +47,17 @@ import {
 type Row = Record<string, SQLInputValue>;
 
 const BASE36 = '0123456789abcdefghijklmnopqrstuvwxyz';
+
+/** 没人认领的任务，coordinator 就是它：命令行建任务又没写 --coordinator */
+export const UNCLAIMED = 'unknown';
+
+// 被同事提问叫醒的派遣只是答话，不算这一步自己的结果；收到回复后接着干的（reply）才算。靠幂等键区分，不加列。
+const WAKE_PREFIX = 'chorus:wake:';
+const REPLY_PREFIX = 'chorus:reply:';
+export const wakeKey = (entryId: string): string => WAKE_PREFIX + entryId;
+export const replyKey = (entryId: string): string => REPLY_PREFIX + entryId;
+export const isChat = (d: Dispatch): boolean => d.idemKey?.startsWith(WAKE_PREFIX) ?? false;
+export const isContinuation = (d: Dispatch): boolean => d.idemKey?.startsWith(REPLY_PREFIX) ?? false;
 
 function randomId(prefix: string): string {
   const bytes = randomBytes(8);
@@ -74,6 +89,7 @@ function toTask(r: Row): Task {
     baseRef: strOrNull(r.base_ref),
     gates: JSON.parse(str(r.gates_json) || '[]') as string[],
     coordinator: str(r.coordinator),
+    windowId: strOrNull(r.window_id ?? null),
     status: str(r.status) as TaskStatus,
     activeDispatchId: numOrNull(r.active_dispatch_id),
     circuitResetAfter: Number(r.circuit_reset_after ?? 0),
@@ -114,7 +130,28 @@ function toEntry(r: Row): BoardEntry {
     status: str(r.status) as EntryStatus,
     author: str(r.author),
     createdAt: str(r.created_at),
+    to: strOrNull(r.recipient ?? null),
   };
+}
+
+function toWindow(r: Row): ChorusWindow {
+  return {
+    windowId: str(r.window_id),
+    agent: str(r.agent),
+    sessionId: strOrNull(r.session_id),
+    pid: Number(r.pid),
+    hostPid: numOrNull(r.host_pid),
+    project: strOrNull(r.project),
+    openedAt: str(r.opened_at),
+    closedAt: strOrNull(r.closed_at),
+  };
+}
+
+const sessionWindow = (agent: string, sessionId: string): string => `${agent}:${sessionId}`;
+
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  return norm(a) === norm(b);
 }
 
 function toSession(r: Row): ProviderSession {
@@ -204,6 +241,11 @@ export class ChorusStore {
   static open(opts?: StoreOptions): ChorusStore {
     const dbPath = resolveDbPath(opts);
     return new ChorusStore(openDatabase(dbPath), dbPath, opts?.now ?? (() => new Date()));
+  }
+
+  /** 套在别人已经打开的连接上（桌面桥的只读连接）：不建表、不升级，只拿来查 */
+  static view(db: DatabaseSync, now?: () => Date): ChorusStore {
+    return new ChorusStore(db, 'view', now ?? (() => new Date()));
   }
 
   close(): void {
@@ -313,6 +355,12 @@ export class ChorusStore {
     }));
   }
 
+  /** worker 自己在回报块里写的状态：done / question / failed / missing */
+  reportStatus(dispatchId: number): string | null {
+    const r = this.get("SELECT detail_json FROM audit_log WHERE dispatch_id = ? AND event = 'workflow_report' ORDER BY id DESC LIMIT 1", dispatchId);
+    return r ? ((JSON.parse(str(r.detail_json)) as { status?: string }).status ?? null) : null;
+  }
+
   // ---------------- 任务 ----------------
   saveWorkflow<T>(id: string, build: (existing?: string) => T): T {
     return this.tx(() => {
@@ -335,15 +383,16 @@ export class ChorusStore {
     const taskId = randomId('t_');
     const ts = this.now();
     this.run(
-      `INSERT INTO tasks (task_id, title, goal, repo_path, base_ref, gates_json, coordinator, status, active_dispatch_id, circuit_reset_after, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'open', NULL, 0, ?, ?)`,
+      `INSERT INTO tasks (task_id, title, goal, repo_path, base_ref, gates_json, coordinator, window_id, status, active_dispatch_id, circuit_reset_after, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, 0, ?, ?)`,
       taskId,
       title,
       goal,
       input.repoPath ?? null,
       input.baseRef ?? null,
       JSON.stringify(gates),
-      input.coordinator?.trim() || 'unknown',
+      input.coordinator?.trim() || UNCLAIMED,
+      input.windowId ?? null,
       ts,
       ts,
     );
@@ -364,13 +413,23 @@ export class ChorusStore {
     return rows.map(toTask);
   }
 
-  claimCoordination(taskId: string, window: string): Task {
+  // 通知跟着协调权走：认领之后，还没取走的通知也归新窗口
+  claimCoordination(taskId: string, window: string, windowId: string | null = null): Task {
     const w = (window ?? '').trim();
     if (!w) throw new ChorusError('invalid_input', 'window 不能为空');
     const before = this.getTask(taskId);
-    this.run('UPDATE tasks SET coordinator = ?, updated_at = ? WHERE task_id = ?', w, this.now(), taskId);
+    this.run('UPDATE tasks SET coordinator = ?, window_id = ?, updated_at = ? WHERE task_id = ?', w, windowId, this.now(), taskId);
     this.audit('coordination_claimed', { taskId, detail: { from: before.coordinator, to: w } });
     return this.getTask(taskId);
+  }
+
+  // 谁派的谁收：窗口亲手启动一件不归自己协调的事，协调权就转过来
+  adopt(taskIds: string[], reader: Reader): void {
+    for (const id of taskIds) {
+      const t = this.getTask(id);
+      if (t.coordinator === reader.agent && t.windowId === (reader.windowId ?? null)) continue;
+      this.claimCoordination(id, reader.agent, reader.windowId ?? null);
+    }
   }
 
   setTaskStatus(taskId: string, status: TaskStatus): Task {
@@ -391,6 +450,15 @@ export class ChorusStore {
 
   listDispatches(taskId: string): Dispatch[] {
     return this.all('SELECT * FROM dispatches WHERE task_id = ? ORDER BY dispatch_id ASC', taskId).map(toDispatch);
+  }
+
+  /** 这件任务自己的派遣：跳过中间被同事提问叫醒的那几次 */
+  workDispatch(taskId: string): Dispatch | null {
+    const { activeDispatchId } = this.getTask(taskId);
+    if (activeDispatchId === null) return null;
+    const active = this.getDispatch(activeDispatchId);
+    if (!isChat(active)) return active;
+    return this.listDispatches(taskId).filter((d) => !isChat(d)).pop() ?? null;
   }
 
   createDispatch(input: CreateDispatchInput): { dispatch: Dispatch; reused: boolean } {
@@ -426,6 +494,11 @@ export class ChorusStore {
           this.audit('abandoned', { taskId: task.taskId, dispatchId: active.dispatchId, detail: { reason: 'replaced' } });
         }
       }
+      // 上限在事务里数：两个 runner 同时收尾，也不会各自以为还剩一次
+      if (input.limit) {
+        const used = this.countDispatches(input.limit.taskIds);
+        if (used >= input.limit.max) throw new ChorusError('limit_exceeded', `已派 ${used} 次，到了上限 ${input.limit.max}`, { used, max: input.limit.max });
+      }
       const res = this.run(
         `INSERT INTO dispatches (task_id, vendor, profile, mode, idem_key, status, created_at)
          VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
@@ -438,9 +511,17 @@ export class ChorusStore {
       );
       const dispatchId = Number(res.lastInsertRowid);
       this.run('UPDATE tasks SET active_dispatch_id = ?, updated_at = ? WHERE task_id = ?', dispatchId, this.now(), task.taskId);
-      this.audit('dispatch_created', { taskId: task.taskId, dispatchId, detail: { vendor: input.vendor, mode: input.mode } });
+      this.audit('dispatch_created', {
+        taskId: task.taskId,
+        dispatchId,
+        detail: { vendor: input.vendor, mode: input.mode, ...(input.trigger ? { trigger: input.trigger } : {}) },
+      });
       return { dispatch: this.getDispatch(dispatchId), reused: false };
     });
+  }
+
+  countDispatches(taskIds: string[]): number {
+    return Number(this.get('SELECT COUNT(*) AS n FROM dispatches WHERE task_id IN (SELECT value FROM json_each(?))', JSON.stringify(taskIds))?.n ?? 0);
   }
 
   // 围栏：只有任务当前指向、且还没结束的那次派遣能写
@@ -512,9 +593,12 @@ export class ChorusStore {
         this.now(),
         dispatchId,
       );
+      for (const id of report.resolves ?? []) this.setEntryStatus(id, 'resolved');
       this.audit('dispatch_reported', { taskId, dispatchId, detail: { outcome: report.outcome } });
       const d = this.getDispatch(dispatchId);
-      this.notifyDispatchOutcome(d, report.outcome, report.outcome === 'succeeded' ? report.summary : report.error);
+      if (!(report.quiet && report.outcome === 'succeeded')) {
+        this.notifyDispatchOutcome(d, report.outcome, report.outcome === 'succeeded' ? report.summary : report.error);
+      }
       return d;
     });
   }
@@ -621,20 +705,24 @@ export class ChorusStore {
       this.getTask(input.taskId);
       const dispatchId = input.dispatchId ?? null;
       if (dispatchId !== null) this.assertFence(input.taskId, dispatchId);
+      const to = input.to ?? null;
+      if (to) this.getTask(to.taskId);
       const res = this.run(
-        `INSERT INTO board_entries (task_id, dispatch_id, kind, body, refs_json, status, author, created_at)
-         VALUES (?, ?, ?, ?, ?, 'open', ?, ?)`,
-        input.taskId,
+        `INSERT INTO board_entries (task_id, dispatch_id, kind, body, refs_json, status, author, created_at, recipient)
+         VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?)`,
+        to?.taskId ?? input.taskId,
         dispatchId,
         input.kind,
         body,
         JSON.stringify(refs.map(String)),
         author,
         this.now(),
+        to?.name ?? null,
       );
       const seq = Number(res.lastInsertRowid);
       this.run('UPDATE board_entries SET entry_id = ? WHERE seq = ?', `E${seq}`, seq);
-      if (input.kind === 'question' && dispatchId !== null) {
+      // 写给同事的问题由同事答，不惊动主窗口
+      if (input.kind === 'question' && dispatchId !== null && !to) {
         this.notify({ taskId: input.taskId, dispatchId, kind: 'question', message: `E${seq} ${body.slice(0, 300)}` });
       }
       return this.getEntry(`E${seq}`);
@@ -689,6 +777,14 @@ export class ChorusStore {
     return this.all('SELECT * FROM board_entries WHERE task_id = ? AND seq > ? ORDER BY seq ASC', taskId, afterSeq).map(toEntry);
   }
 
+  /** 这几次派遣写给同事的留言，在对方的布告板上 */
+  addressedBy(dispatchIds: number[]): BoardEntry[] {
+    return this.all(
+      'SELECT * FROM board_entries WHERE recipient IS NOT NULL AND dispatch_id IN (SELECT value FROM json_each(?)) ORDER BY seq ASC',
+      JSON.stringify(dispatchIds),
+    ).map(toEntry);
+  }
+
   lastSeq(taskId: string): number {
     const r = this.get('SELECT COALESCE(MAX(seq), 0) AS m FROM board_entries WHERE task_id = ?', taskId);
     return Number(r?.m ?? 0);
@@ -696,14 +792,15 @@ export class ChorusStore {
 
   taskBrief(taskId: string): TaskBrief {
     const task = this.getTask(taskId);
-    const q = (kind: BoardKind, extra: string, ...params: SQLInputValue[]) =>
-      this.all(`SELECT * FROM board_entries WHERE task_id = ? AND kind = ? ${extra}`, taskId, kind, ...params).map(toEntry);
+    // 写给某个 worker 的留言不算任务的进展或待答问题；硬约束除外，写给谁都必达
+    const q = (kind: BoardKind, extra: string) =>
+      this.all(`SELECT * FROM board_entries WHERE task_id = ? AND kind = ? ${extra}`, taskId, kind).map(toEntry).filter((e) => kind === 'contract' || e.to === null);
     return {
       task,
       contracts: q('contract', "AND status = 'open' ORDER BY seq ASC"),
-      milestones: q('milestone', 'ORDER BY seq DESC LIMIT 5'),
+      milestones: q('milestone', 'ORDER BY seq DESC').slice(0, 5),
       openQuestions: q('question', "AND status = 'open' ORDER BY seq ASC"),
-      artifacts: q('artifact_ref', 'ORDER BY seq DESC LIMIT 10'),
+      artifacts: q('artifact_ref', 'ORDER BY seq DESC').slice(0, 10),
       activeDispatch: task.activeDispatchId !== null ? this.getDispatch(task.activeDispatchId) : null,
       pendingApprovals: this.listApprovals({ taskId, status: 'pending' }),
       lastSeq: this.lastSeq(taskId),
@@ -715,6 +812,10 @@ export class ChorusStore {
   getProviderSession(taskId: string, vendor: Vendor, profile = 'default'): ProviderSession | null {
     const r = this.get('SELECT * FROM provider_sessions WHERE task_id = ? AND vendor = ? AND profile = ?', taskId, vendor, profile);
     return r ? toSession(r) : null;
+  }
+
+  sessionsOf(taskId: string): ProviderSession[] {
+    return this.all('SELECT * FROM provider_sessions WHERE task_id = ? ORDER BY updated_at ASC', taskId).map(toSession);
   }
 
   // 带 dispatchId 时的会话归属检查：任务已经有了更新的派遣，旧 runner 就不能再动会话表
@@ -880,15 +981,137 @@ export class ChorusStore {
     return toNotification(this.get('SELECT * FROM notifications WHERE notif_id = ?', Number(res.lastInsertRowid))!);
   }
 
-  pullNotifications(opts: { taskId?: string; limit?: number } = {}): Notification[] {
+  // 不带 reader：谁来都全取走（测试和老调用）。
+  // 带 reader：只取走归它的；点名看别人任务的通知，给看但不算已读，正主还能收到。peek 则一条都不取走。
+  pullNotifications(opts: { taskId?: string; limit?: number; reader?: Reader; peek?: boolean } = {}): Notification[] {
     const limit = Math.max(1, Math.min(500, opts.limit ?? 50));
+    const { reader, taskId, peek } = opts;
     return this.tx(() => {
-      const rows = opts.taskId
-        ? this.all('SELECT * FROM notifications WHERE delivered_at IS NULL AND task_id = ? ORDER BY notif_id ASC LIMIT ?', opts.taskId, limit)
-        : this.all('SELECT * FROM notifications WHERE delivered_at IS NULL ORDER BY notif_id ASC LIMIT ?', limit);
+      let rows: Row[];
+      if (reader) {
+        const tasks = this.unreadTasks().filter((t) => !taskId || t.taskId === taskId);
+        const mine = tasks.filter((t) => this.owns(t, reader));
+        rows = this.all(
+          'SELECT * FROM notifications WHERE delivered_at IS NULL AND task_id IN (SELECT value FROM json_each(?)) ORDER BY notif_id ASC LIMIT ?',
+          JSON.stringify((taskId ? tasks : mine).map((t) => t.taskId)),
+          limit,
+        );
+        if (peek || !mine.length) return rows.map(toNotification);
+      } else {
+        rows = taskId
+          ? this.all('SELECT * FROM notifications WHERE delivered_at IS NULL AND task_id = ? ORDER BY notif_id ASC LIMIT ?', taskId, limit)
+          : this.all('SELECT * FROM notifications WHERE delivered_at IS NULL ORDER BY notif_id ASC LIMIT ?', limit);
+      }
       const ts = this.now();
       for (const r of rows) this.run('UPDATE notifications SET delivered_at = ? WHERE notif_id = ?', ts, Number(r.notif_id));
       return rows.map((r) => ({ ...toNotification(r), deliveredAt: ts }));
+    });
+  }
+
+  private unreadTasks(): Task[] {
+    return this.all('SELECT * FROM tasks WHERE task_id IN (SELECT task_id FROM notifications WHERE delivered_at IS NULL)').map(toTask);
+  }
+
+  unread(taskIds: string[]): Notification[] {
+    return this.all(
+      'SELECT * FROM notifications WHERE delivered_at IS NULL AND task_id IN (SELECT value FROM json_each(?)) ORDER BY notif_id ASC',
+      JSON.stringify(taskIds),
+    ).map(toNotification);
+  }
+
+  /** 留给别的窗口、这个窗口没取的通知：只告诉它有，不替它取 */
+  unreadElsewhere(reader: Reader): { taskId: string; title: string; coordinator: string; unread: number }[] {
+    return this.unreadTasks()
+      .filter((t) => !this.owns(t, reader))
+      .map((t) => ({ taskId: t.taskId, title: t.title, coordinator: t.coordinator, unread: this.unread([t.taskId]).length }));
+  }
+
+  // ---------------- 主窗口 ----------------
+
+  // 同一个客户端会话重连 MCP，还算原来那个窗口；拿不到会话号的客户端，每个 MCP 进程算一个
+  openWindow(input: OpenWindowInput): ChorusWindow {
+    const windowId = input.sessionId ? sessionWindow(input.agent, input.sessionId) : randomId('w_');
+    this.run(
+      `INSERT INTO windows (window_id, agent, session_id, pid, host_pid, project, opened_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (window_id) DO UPDATE SET pid = excluded.pid, host_pid = excluded.host_pid, project = excluded.project,
+         opened_at = excluded.opened_at, closed_at = NULL`,
+      windowId,
+      input.agent,
+      input.sessionId ?? null,
+      input.pid,
+      input.hostPid ?? null,
+      input.project ?? null,
+      this.now(),
+    );
+    return this.getWindow(windowId)!;
+  }
+
+  // 只关自己开的：同一个窗口可能已经被重连上来的新进程接走
+  closeWindow(windowId: string, pid: number): void {
+    this.run('UPDATE windows SET closed_at = ? WHERE window_id = ? AND pid = ? AND closed_at IS NULL', this.now(), windowId, pid);
+  }
+
+  getWindow(windowId: string): ChorusWindow | null {
+    const r = this.get('SELECT * FROM windows WHERE window_id = ?', windowId);
+    return r ? toWindow(r) : null;
+  }
+
+  findWindowBySession(agent: string, sessionId: string): ChorusWindow | null {
+    return this.getWindow(sessionWindow(agent, sessionId));
+  }
+
+  // 钩子进程找自己属于哪个窗口：先按会话号；/clear 之后会话号换了，再按客户端进程号
+  findWindow(q: { sessionId?: string | null; hostPid?: number | null }): ChorusWindow | null {
+    const rows = [
+      ...(q.sessionId ? this.all('SELECT * FROM windows WHERE session_id = ? ORDER BY opened_at DESC', q.sessionId) : []),
+      ...(q.hostPid ? this.all('SELECT * FROM windows WHERE host_pid = ? ORDER BY opened_at DESC', q.hostPid) : []),
+    ];
+    return rows.map(toWindow).find((w) => this.windowOpen(w)) ?? null;
+  }
+
+  /** 这个窗口正在协调的任务 */
+  tasksOf(windowId: string): string[] {
+    return this.all('SELECT task_id FROM tasks WHERE window_id = ? ORDER BY created_at ASC', windowId).map((r) => str(r.task_id));
+  }
+
+  windowOpen(w: ChorusWindow): boolean {
+    return w.closedAt === null && isAlive(w.pid);
+  }
+
+  /** 这件任务的通知归不归它 */
+  owns(task: Task, reader: Reader): boolean {
+    if (task.coordinator === UNCLAIMED) return true;
+    if (task.coordinator !== reader.agent) return false;
+    if (!task.windowId || task.windowId === reader.windowId) return true;
+    const owner = this.getWindow(task.windowId);
+    if (!owner) return true;
+    if (this.windowOpen(owner)) return false;
+    // 原来的窗口已经关了：同一个项目里新开的窗口接手，别的项目的窗口不替它收
+    const mine = reader.windowId ? this.getWindow(reader.windowId) : null;
+    return !owner.project || !mine?.project || samePath(owner.project, mine.project);
+  }
+
+  // 后来的等待进程顶替先来的：每停一轮客户端就会再起一个，只留最新那个
+  setWaiter(windowId: string, token: string): void {
+    this.run('UPDATE windows SET waiter = ? WHERE window_id = ?', token, windowId);
+  }
+
+  getWaiter(windowId: string): string | null {
+    return strOrNull(this.get('SELECT waiter FROM windows WHERE window_id = ?', windowId)?.waiter ?? null);
+  }
+
+  hasRung(bellId: string, key: string): boolean {
+    return this.get('SELECT 1 FROM rings WHERE window_id = ? AND key = ?', bellId, key) !== undefined;
+  }
+
+  /** 记下敲过。全都敲过了返回 false：两个等待进程同时看到同一件事，只有一个能敲 */
+  recordRing(bellId: string, keys: string[]): boolean {
+    return this.tx(() => {
+      let fresh = 0;
+      for (const key of keys) {
+        fresh += Number(this.run('INSERT OR IGNORE INTO rings (window_id, key, ts) VALUES (?, ?, ?)', bellId, key, this.now()).changes);
+      }
+      return fresh > 0;
     });
   }
 }

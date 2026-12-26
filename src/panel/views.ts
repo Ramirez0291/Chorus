@@ -1,9 +1,11 @@
 import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { hasColumn } from '../core/db.js';
 import { CIRCUIT_THRESHOLD, ChorusError } from '../core/types.js';
 import { cdCommand, quoteArg, type CommandBuilder } from './commands.js';
 import { auditLabel } from './labels.js';
 import type { ReadOnlyDb, Row } from './readonly.js';
+import { stalledPlans } from './stalled.js';
 import type {
   ActivityPage,
   ApprovalView,
@@ -155,6 +157,14 @@ export class PanelViews {
     private readonly db: ReadOnlyDb,
     private readonly ctx: ViewContext,
   ) {}
+
+  // 写给某个 worker 的留言不是在问用户。老库可能还没有收件人这一列，只读连接也不能替它加
+  private hasRecipient = false;
+  private notMail(alias = ''): string {
+    const db = this.db.open();
+    this.hasRecipient ||= db !== null && hasColumn(db, 'board_entries', 'recipient');
+    return this.hasRecipient ? ` AND ${alias}recipient IS NULL` : '';
+  }
 
   private get logDir(): string {
     return path.join(this.ctx.home, 'logs');
@@ -399,7 +409,7 @@ export class PanelViews {
     );
     const questions = new Map(
       this.db
-        .all(`SELECT task_id, COUNT(*) AS n FROM board_entries WHERE kind = 'question' AND status = 'open' ${where} GROUP BY task_id`, ...p)
+        .all(`SELECT task_id, COUNT(*) AS n FROM board_entries WHERE kind = 'question' AND status = 'open'${this.notMail()} ${where} GROUP BY task_id`, ...p)
         .map((r) => [String(r.task_id), Number(r.n)]),
     );
     const lastRows = this.db.all(`SELECT * FROM dispatches WHERE dispatch_id IN (SELECT MAX(dispatch_id) FROM dispatches WHERE 1 = 1 ${where} GROUP BY task_id)`, ...p);
@@ -426,6 +436,7 @@ export class PanelViews {
       refs: Array.isArray(refs) ? refs.map(String) : [],
       status: String(r.status) as BoardEntryView['status'],
       author: String(r.author),
+      to: str(r.recipient),
       dispatchId: num(r.dispatch_id),
       createdAt: String(r.created_at),
     };
@@ -613,7 +624,7 @@ export class PanelViews {
       `SELECT b.*, d.vendor AS dispatch_vendor FROM board_entries b
        JOIN tasks t ON t.task_id = b.task_id
        LEFT JOIN dispatches d ON d.dispatch_id = b.dispatch_id
-       WHERE b.kind = 'question' AND b.status = 'open' AND t.status = 'open'
+       WHERE b.kind = 'question' AND b.status = 'open' AND t.status = 'open'${this.notMail('b.')}
        ORDER BY b.seq DESC LIMIT ?`,
       QUESTION_LIMIT,
     )) {
@@ -641,7 +652,37 @@ export class PanelViews {
     }
 
     const byNewest = (a: AttentionItem, b: AttentionItem) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0);
-    return [...approvals, ...unknown, ...broken.sort(byNewest), ...questions];
+    return [...approvals, ...unknown, ...broken.sort(byNewest), ...questions, ...this.stalled()];
+  }
+
+  private stalled(): AttentionItem[] {
+    const db = this.db.open();
+    if (!db) return [];
+    const c = this.ctx.commands();
+    return stalledPlans(db, this.ctx.home, this.ctx.now()).map((p) => ({
+      key: p.key,
+      kind: 'stalled',
+      tone: 'caution',
+      taskId: p.taskId,
+      taskTitle: p.title,
+      dispatchId: null,
+      vendor: null,
+      title: `停了 ${p.minutes} 分钟以上：${p.steps.map((s) => `${s.id} ${s.state}`).join('；')}`,
+      detail: `没人在跑，也没人接着往下走。回主窗口说一声，或者自己启动下一步。${p.limited ? `自动接力已经到上限（派了 ${p.limited.used} 次，上限 ${p.limited.max}）。` : ''}`,
+      createdAt: p.since,
+      expiresAt: null,
+      actions: [
+        c.build('看进度', ['workflow', 'status', p.workflowId], null),
+        ...p.steps
+          .filter((s) => s.canRun)
+          .map((s) =>
+            s.mode === 'write'
+              ? c.build(`启动 ${s.id}`, ['workflow', 'run', p.workflowId, s.id, '--allow-write'], '在独立的 worktree 里改，不会自动合并')
+              : c.build(`启动 ${s.id}`, ['workflow', 'run', p.workflowId, s.id], null),
+          ),
+        c.build('收尾', ['workflow', 'close', p.workflowId], '不打算继续就收掉：做完的步骤留着，没做的取消，它会从「需要你」里消失'),
+      ],
+    }));
   }
 
   // ---------------- 总览 ----------------
@@ -664,7 +705,7 @@ export class PanelViews {
     const unknown = n("SELECT COUNT(*) AS n FROM dispatches d JOIN tasks t ON t.task_id = d.task_id WHERE d.status = 'unknown' AND t.status = 'open'");
     const questions = Math.min(
       QUESTION_LIMIT,
-      n("SELECT COUNT(*) AS n FROM board_entries b JOIN tasks t ON t.task_id = b.task_id WHERE b.kind = 'question' AND b.status = 'open' AND t.status = 'open'"),
+      n(`SELECT COUNT(*) AS n FROM board_entries b JOIN tasks t ON t.task_id = b.task_id WHERE b.kind = 'question' AND b.status = 'open' AND t.status = 'open'${this.notMail('b.')}`),
     );
     const failures = this.failureCounts();
     const last = this.lastStatusOfOpenTasks();
@@ -673,7 +714,7 @@ export class PanelViews {
       const id = String(t.task_id);
       if ((failures.get(id) ?? 0) >= CIRCUIT_THRESHOLD || last.get(id)?.status === 'failed') broken++;
     }
-    return { attention: approvals + unknown + broken + questions, running: n("SELECT COUNT(*) AS n FROM dispatches WHERE status IN ('pending','running')") };
+    return { attention: approvals + unknown + broken + questions + this.stalled().length, running: n("SELECT COUNT(*) AS n FROM dispatches WHERE status IN ('pending','running')") };
   }
 
   overview(): OverviewView {

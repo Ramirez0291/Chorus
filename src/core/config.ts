@@ -10,7 +10,8 @@ import { ChorusError, type Vendor } from './types.js';
 
 export const DEFAULT_CONFIG: ChorusConfig = {
   version: 1,
-  dispatch: { timeout: '20m', maxTokens: 12000, models: { codex: '', agy: '', claude: '' } },
+  // maxPerPlan 和一份计划最多的步骤数一样：每步都跑一遍正好够，多出来的往返要用户点头
+  dispatch: { timeout: '20m', maxTokens: 12000, models: { codex: '', agy: '', claude: '' }, autoRelay: true, maxPerPlan: 12 },
   routing: {
     quick: { vendor: 'codex', model: '', effort: 'low' },
     balanced: { vendor: 'codex', model: '', effort: 'medium' },
@@ -65,6 +66,8 @@ const booleanCheck: Check = (v) => (typeof v === 'boolean' ? null : '只能是 t
 const CHECKS: Record<string, Check> = {
   'dispatch.timeout': duration,
   'dispatch.maxTokens': integer(2000, 60000),
+  'dispatch.autoRelay': booleanCheck,
+  'dispatch.maxPerPlan': integer(1, 100),
   ...Object.fromEntries(VENDOR_KEYS.map((v) => [`dispatch.models.${v}`, modelName])),
   ...Object.fromEntries(ROUTE_TIERS.flatMap((tier) => [
     [`routing.${tier}.vendor`, oneOf(VENDOR_KEYS)],
@@ -82,6 +85,8 @@ const CHECKS: Record<string, Check> = {
 export const SETTING_FIELDS: SettingField[] = [
   { key: 'dispatch.timeout', group: 'dispatch', label: '默认超时', help: '派遣没写 --timeout 时用它。到点会杀掉整棵进程树，派遣记为失败。', type: 'duration', placeholder: '20m' },
   { key: 'dispatch.maxTokens', group: 'dispatch', label: '交接包预算', help: '布告板条目的估算 token 上限，硬约束不计入、永不裁剪。agy 的交接包超过 3 万字符会失败。', type: 'integer', min: 2000, max: 60000 },
+  { key: 'dispatch.autoRelay', group: 'dispatch', label: '自动接力', help: '上一步做完，就绪的只读步骤自己启动；被点名提问的 worker 自己醒来回答。写入步骤永远等你或主窗口来启动。', type: 'boolean' },
+  { key: 'dispatch.maxPerPlan', group: 'dispatch', label: '每份计划的派遣上限', help: '一份协作计划一共派到这么多次，就不再自动启动，改为通知主窗口。你和主窗口亲手启动的不受限。', type: 'integer', min: 1, max: 100 },
   { key: 'dispatch.models.codex', group: 'dispatch', label: 'Codex 默认模型', help: '留空就用 Codex CLI 自己的默认。', type: 'string', placeholder: 'CLI 默认' },
   { key: 'dispatch.models.agy', group: 'dispatch', label: 'agy 默认模型', help: '留空就用 agy 自己的默认。', type: 'string', placeholder: 'CLI 默认' },
   { key: 'dispatch.models.claude', group: 'dispatch', label: 'Claude 默认模型', help: '留空就用 Claude Code 自己的默认。建议写全名，别名可能指向旧版本。', type: 'string', placeholder: 'CLI 默认' },

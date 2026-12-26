@@ -3,10 +3,12 @@ import { createHash } from 'node:crypto';
 import { closeSync, openSync, readSync } from 'node:fs';
 import { assertNoSecrets } from '../memory/secret-guard.js';
 import { z } from 'zod';
-import type { ChorusStore } from './store.js';
-import { VENDORS, type Vendor } from './types.js';
+import { isBusy, pendingMail, planOf, unanswered } from './mail.js';
+import { isChat, isContinuation, type ChorusStore } from './store.js';
+import { VENDORS, type Dispatch, type HandoffPeer, type Vendor } from './types.js';
 import { effectiveRun, loadConfig } from './config.js';
 import { startDetached } from '../detach.js';
+import type { ChorusConfig } from '../panel/types.js';
 import { wrapWithDataBoundary } from '../memory/shallow.js';
 
 export const collaborationGuide = [
@@ -34,6 +36,8 @@ export const planSchema = z.object({
   goal: z.string().trim().min(1).max(6000),
   repo_path: z.string().trim().min(1).optional(),
   steps: z.array(role).min(1).max(12),
+  // 只能比设置里的上限更紧，放宽要用户改设置
+  max_dispatches: z.number().int().min(1).max(100).optional(),
 });
 type Plan = z.infer<typeof planSchema>;
 export type Workflow = Omit<Plan,'steps'> & {
@@ -43,7 +47,7 @@ export type Workflow = Omit<Plan,'steps'> & {
 
 // Immutable plans live beside tasks in the existing key/value table. Task state
 // remains authoritative, including after a coordinator restarts or changes.
-export function planWorkflow(store: ChorusStore, coordinator: string, input: z.input<typeof planSchema>) {
+export function planWorkflow(store: ChorusStore, coordinator: string, input: z.input<typeof planSchema>, windowId: string | null = null) {
   const plan = planSchema.parse(input);
   if (plan.repo_path) plan.repo_path = path.resolve(plan.repo_path);
   const seen = new Set<string>();
@@ -63,7 +67,7 @@ export function planWorkflow(store: ChorusStore, coordinator: string, input: z.i
     }
     const steps = plan.steps.map(s => {
       const task = store.createTask({
-        coordinator, title: plan.title + ' · ' + s.role,
+        coordinator, windowId, title: plan.title + ' · ' + s.role,
         goal: ['共同目标：' + plan.goal, '你的角色：' + s.role, s.goal, '在报告中写明结论、依据和留给下一位的事项。'].join('\n'),
         repoPath: plan.repo_path, gates: s.gates,
       });
@@ -73,6 +77,28 @@ export function planWorkflow(store: ChorusStore, coordinator: string, input: z.i
   });
 }
 
+export function listWorkflows(store: ChorusStore): { workflow_id: string; title: string; createdAt: string }[] {
+  return store.db.prepare("SELECT json_extract(value,'$.workflow_id') AS workflow_id, json_extract(value,'$.title') AS title, json_extract(value,'$.createdAt') AS createdAt FROM meta WHERE key GLOB 'workflow:*' ORDER BY createdAt DESC LIMIT 50")
+    .all() as { workflow_id: string; title: string; createdAt: string }[];
+}
+
+// Finished steps stay as they are; the rest will not be started or chased any more.
+export function closeWorkflow(store: ChorusStore, id: string): void {
+  const { steps } = workflowStatus(store, id);
+  const busy = steps.filter(s => isBusy(store, s.taskId));
+  if (busy.length) throw Error('还有步骤没停下来，先放弃或对账：' + busy.map(s => s.id).join(', '));
+  for (const s of steps) if (store.getTask(s.taskId).status === 'open') store.setTaskStatus(s.taskId, s.state === 'succeeded' ? 'done' : 'cancelled');
+}
+
+export type StepState = 'ready' | 'waiting' | 'pending' | 'running' | 'succeeded' | 'review' | 'asking' | 'question' | 'approval'
+  | 'failed' | 'unknown' | 'abandoned' | 'closed' | 'cancelled';
+
+export const STEP_STATE: Record<StepState, string> = {
+  ready: '就绪，还没启动', waiting: '等前面的步骤', pending: '排队中', running: '进行中', succeeded: '已完成',
+  review: '交回来了，要核对报告', asking: '在等同事回答', question: '有问题要回答', approval: '等审批',
+  failed: '失败', unknown: '结果未知，要对账', abandoned: '已放弃', closed: '已关闭', cancelled: '已取消',
+};
+
 export function workflowStatus(store: ChorusStore, id: string) {
   const row = store.db.prepare('SELECT value FROM meta WHERE key=?').get('workflow:' + id);
   if (!row) throw Error('找不到协作计划：' + id);
@@ -80,26 +106,71 @@ export function workflowStatus(store: ChorusStore, id: string) {
   const complete = new Set<string>();
   const steps = plan.steps.map(s => {
     const brief = store.taskBrief(s.taskId);
-    const d = brief.activeDispatch;
+    // Answering a colleague never changes this step's own result. Picking up
+    // after a reply does, and still owns what the earlier runs handed in.
+    const all = store.listDispatches(s.taskId);
+    const d = store.workDispatch(s.taskId);
+    const chain = d ? workChain(all.filter(x => !isChat(x)), d.dispatchId) : [];
     const waitingFor = s.after.filter(k => !complete.has(k));
     const rejected = d && store.listApprovals({ taskId: s.taskId }).some(a => a.dispatchId === d.dispatchId &&
       (a.status === 'denied' || a.status === 'expired' || (a.status === 'pending' && a.expiresAt < store.now())));
-    const report = d && store.db.prepare("SELECT detail_json FROM audit_log WHERE dispatch_id=? AND event='workflow_report' ORDER BY id DESC LIMIT 1").get(d.dispatchId);
-    const reportStatus = report ? JSON.parse(String(report.detail_json)).status : null;
-    const state = brief.task.status === 'cancelled' ? 'cancelled'
+    const reportStatus = d ? store.reportStatus(d.dispatchId) : null;
+    const mail = d ? pendingMail(store, d) : [];
+    const asked = unanswered(store, chain);
+    const state: StepState = brief.task.status === 'cancelled' ? 'cancelled'
       : rejected ? 'review'
       : brief.pendingApprovals.length ? 'approval'
       : brief.openQuestions.length ? 'question'
       : !d ? brief.task.status !== 'open' ? 'closed' : waitingFor.length ? 'waiting' : 'ready'
-      : d.status === 'succeeded' && reportStatus !== 'done' ? 'review'
+      : d.status === 'succeeded' && reportStatus !== 'done'
+        // A reply reaches a read-only step by itself; a write step needs the coordinator to restart it.
+        ? reportStatus === 'question' && (asked.length || (mail.length && s.mode === 'read')) ? 'asking' : 'review'
       : d.status;
     if (state === 'succeeded' && !waitingFor.length) complete.add(s.id);
+    const talks = all.filter(isChat).slice(-3).map(x => ({ dispatchId: x.dispatchId, status: x.status, summary: x.summary, error: x.error }));
     return { ...s, state, waitingFor, dispatchId: d?.dispatchId, summary: d?.summary, error: d?.error,
       questions: brief.openQuestions.map(q => q.body), approvals: brief.pendingApprovals.map(a => a.approvalId),
-      milestones: brief.milestones.filter(e => e.dispatchId === d?.dispatchId).map(e => e.body),
-      artifacts: brief.artifacts.filter(e => e.dispatchId === d?.dispatchId).map(e => ({ body: e.body, refs: e.refs })) };
+      milestones: brief.milestones.filter(e => chain.includes(e.dispatchId ?? -1)).map(e => e.body),
+      artifacts: brief.artifacts.filter(e => chain.includes(e.dispatchId ?? -1)).map(e => ({ body: e.body, refs: e.refs })),
+      ...(talks.length ? { talks } : {}),
+      ...(asked.length ? { asked: asked.map(e => ({ to: e.to, body: e.body })) } : {}),
+      ...(mail.length ? { unread_mail: mail.map(e => ({ entryId: e.entryId, kind: e.kind, author: e.author, body: e.body })) } : {}) };
   });
-  return { ...plan, steps };
+  // The plan keeps its first coordinator; whoever holds the tasks now is the one that matters.
+  return { ...plan, coordinator: store.getTask(plan.steps[0]!.taskId).coordinator, steps };
+}
+
+// 从 id 往前数：收到回复后接着干的，连同它接着的那次一起算这一步的产出
+function workChain(work: Dispatch[], id: number): number[] {
+  const chain: number[] = [];
+  for (const d of work.filter(x => x.dispatchId <= id).reverse()) {
+    chain.push(d.dispatchId);
+    if (!isContinuation(d)) break;
+  }
+  return chain;
+}
+
+/** 这份计划已经派了几次、最多派几次。计划自己写的上限只能比设置更紧 */
+export function planBudget(store: ChorusStore, cfg: ChorusConfig, plan: Pick<Workflow, 'steps' | 'max_dispatches'>): { used: number; max: number } {
+  return {
+    used: store.countDispatches(plan.steps.map(s => s.taskId)),
+    max: Math.min(plan.max_dispatches ?? Infinity, cfg.dispatch.maxPerPlan),
+  };
+}
+
+/**
+ * 可以留言提问的同事：计划里的其他步骤；不在计划里的任务，是同一任务上留过会话的别家。
+ * 还在等前面步骤的不列：它可能正等着你，问它就互相等死了。
+ */
+export function peersOf(store: ChorusStore, taskId: string, vendor: Vendor): HandoffPeer[] {
+  const plan = planOf(store, taskId);
+  if (plan) {
+    return workflowStatus(store, plan.workflow_id).steps
+      .filter(s => s.taskId !== taskId && s.state !== 'cancelled' && s.state !== 'closed' && s.state !== 'waiting')
+      .map(s => ({ name: s.id, role: s.role, vendor: s.vendor, state: STEP_STATE[s.state] }));
+  }
+  return VENDORS.filter(v => v !== vendor && store.sessionsOf(taskId).some(x => x.vendor === v))
+    .map(v => ({ name: v, role: '这件任务的另一位', vendor: v, state: '干过活' }));
 }
 
 // The final.md file also contains runner diagnostics. Only share the original

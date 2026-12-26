@@ -154,6 +154,9 @@ internal sealed class Notifier
             case "unknown":
                 b.AddText($"{a.TaskTitle}：{a.Title}").AddText("worker 没有正常回报，去看看它到底做完没有，再对账。");
                 break;
+            case "stalled":
+                b.AddText($"{a.TaskTitle}：协作停下来了").AddText(Clip(a.Title, 160));
+                break;
             default:
                 b.AddText($"{a.TaskTitle}：{a.Title}");
                 break;

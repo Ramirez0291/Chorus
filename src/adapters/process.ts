@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { workerEnv } from '../core/proc.js';
 import type { AdapterOptions, AdapterRunInput, AdapterRunResult, TokenUsage, Vendor } from '../core/types.js';
 
 export interface CliAdapterOptions extends AdapterOptions {
@@ -272,7 +273,7 @@ export function runCli(vendor: Vendor, opts: CliAdapterOptions, args: string[], 
   return runProcess({
     bin: opts.bin ?? vendor, args: [...(opts.binArgs ?? []), ...args],
     cwd: input?.cwd, stdin: input?.prompt, timeoutMs: input?.timeoutMs ?? 5000,
-    signal: input?.signal, env: { ...process.env, ...opts.env }, onSpawn: input?.onSpawn, onStdoutLine,
+    signal: input?.signal, env: workerEnv({ ...process.env, ...opts.env }), onSpawn: input?.onSpawn, onStdoutLine,
   });
 }
 

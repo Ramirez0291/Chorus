@@ -61,6 +61,8 @@ export interface Task {
   baseRef: string | null;
   gates: string[];
   coordinator: string;
+  /** 正在协调它的主窗口；命令行建的任务和老数据是 null */
+  windowId: string | null;
   status: TaskStatus;
   activeDispatchId: number | null;
   circuitResetAfter: number;
@@ -75,6 +77,7 @@ export interface CreateTaskInput {
   baseRef?: string | null;
   gates?: string[];
   coordinator?: string;
+  windowId?: string | null;
 }
 
 export interface Dispatch {
@@ -102,6 +105,10 @@ export interface CreateDispatchInput {
   mode: DispatchMode;
   idemKey?: string;
   replace?: boolean;
+  /** 自动启动的派遣带上它：这些任务的派遣总数到了 max 就拒绝。主窗口和人亲手派的不受限 */
+  limit?: { taskIds: string[]; max: number };
+  /** 谁启动的，只用来留档。缺省是主窗口或人 */
+  trigger?: 'relay' | 'wake' | 'reply';
 }
 
 export interface DispatchReport {
@@ -109,6 +116,10 @@ export interface DispatchReport {
   summary?: string | null;
   error?: string | null;
   nativeSessionId?: string | null;
+  /** 不通知主窗口：worker 之间一问一答，下一个该醒的是另一个 worker */
+  quiet?: boolean;
+  /** 这次一并了结的提问。和上报同一个事务：围栏没过，一条都不动 */
+  resolves?: string[];
 }
 
 export interface BoardEntry {
@@ -122,6 +133,8 @@ export interface BoardEntry {
   status: EntryStatus;
   author: string;
   createdAt: string;
+  /** 写给谁：协作计划里的步骤编号，或同一任务里的 vendor 名。null 是写给所有人 */
+  to: string | null;
 }
 
 export interface PostEntryInput {
@@ -131,6 +144,8 @@ export interface PostEntryInput {
   refs?: string[];
   author: string;
   dispatchId?: number | null;
+  /** 收件人。taskId 是收件人自己的任务：条目写到对方的布告板上，围栏仍按发件人的 taskId + dispatchId 查 */
+  to?: { name: string; taskId: string } | null;
 }
 
 export interface BoardHit {
@@ -221,6 +236,35 @@ export interface NotifyInput {
   message: string;
 }
 
+// ---- 主窗口 ----
+
+export interface ChorusWindow {
+  windowId: string;
+  agent: string;
+  sessionId: string | null;
+  /** 这个窗口的 MCP 进程 */
+  pid: number;
+  /** 拉起 MCP 的客户端进程；/clear 之后会话号会变，它不变 */
+  hostPid: number | null;
+  project: string | null;
+  openedAt: string;
+  closedAt: string | null;
+}
+
+export interface OpenWindowInput {
+  agent: string;
+  sessionId?: string | null;
+  pid: number;
+  hostPid?: number | null;
+  project?: string | null;
+}
+
+/** 来取通知的是谁 */
+export interface Reader {
+  agent: string;
+  windowId?: string | null;
+}
+
 export interface AuditEvent {
   id: number;
   ts: string;
@@ -258,6 +302,15 @@ export interface HandoffInput {
   softMemories?: HandoffSoftMemory[];
   /** 可选：该厂商当前激活的人格设定（仅 fresh 模式注入） */
   persona?: HandoffPersona | null;
+  /** 可以留言提问的同事；没有就不提 messages 这个字段 */
+  peers?: HandoffPeer[];
+}
+
+export interface HandoffPeer {
+  name: string;
+  role: string;
+  vendor: Vendor;
+  state: string;
 }
 
 export interface HandoffPacket {
@@ -280,6 +333,8 @@ export interface ParsedReport {
   questions: string[];
   artifacts: string[];
   needsApproval: Array<{ action: string; scope: string }>;
+  /** 写给别的 worker 的提问 */
+  messages: Array<{ to: string; body: string }>;
 }
 
 // ---- 适配器 ----

@@ -38,6 +38,8 @@ internal static class Parts
         "question" => ("", "IconCaution"),
         "unknown" => ("", "IconCaution"),
         "circuit_open" => ("", "IconCritical"),
+        // Segoe Fluent Icons 的暂停
+        "stalled" => ("\uE769", "IconCaution"),
         _ => ("", "IconCritical"),
     };
 
@@ -165,7 +167,7 @@ internal static class Parts
         var badges = Ui.H(8, Ui.Badge(Fmt.BoardKind(e.Kind), tone));
         if (e.Status == "resolved") badges.Children.Add(Ui.Badge("已解决", Tone.Success));
         if (e.Status == "superseded") badges.Children.Add(Ui.Badge("已作废", Tone.Neutral));
-        badges.Children.Add(Ui.Text(Ui.Meta(e.Author, e.DispatchId is long d ? $"d{d}" : null, e.EntryId), "CaptionSecondary", wrap: false));
+        badges.Children.Add(Ui.Text(Ui.Meta(e.Author, e.To is null ? null : $"写给 {e.To}", e.DispatchId is long d ? $"d{d}" : null, e.EntryId), "CaptionSecondary", wrap: false));
         var body = Ui.V(6, Ui.Split(badges, Ui.Caption(Fmt.Relative(e.CreatedAt), wrap: false)));
         var text = e.Body.Trim();
         if (text.Length > 360 || text.Count(c => c == '\n') > 6)

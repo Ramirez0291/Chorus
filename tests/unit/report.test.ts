@@ -15,6 +15,7 @@ describe('parseReport', () => {
       questions: [],
       artifacts: ['src/a.ts'],
       needsApproval: [{ action: 'npm publish', scope: 'registry' }],
+      messages: [],
     });
   });
 

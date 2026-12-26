@@ -156,6 +156,7 @@ internal static class Fmt
         "failed" => "失败",
         "unknown" => "待对账",
         "circuit_open" => "熔断",
+        "stalled" => "停工",
         _ => k,
     };
 

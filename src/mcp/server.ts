@@ -6,12 +6,15 @@ import { z } from 'zod';
 import { activitySchema, recordActivity } from '../core/activity.js';
 import { effectiveRun, loadConfig, ROUTE_TIERS, selectRoute } from '../core/config.js';
 import { defaultHome } from '../core/db.js';
+import { planOf, resolveWorker } from '../core/mail.js';
+import { insideWorker } from '../core/proc.js';
 import { ChorusStore } from '../core/store.js';
-import { collaborationGuide, key, planSchema, planWorkflow, runSteps, workflowStatus } from '../core/workflow.js';
-import { BOARD_KINDS, VENDORS } from '../core/types.js';
+import { collaborationGuide, key, listWorkflows, planSchema, planWorkflow, runSteps, workflowStatus } from '../core/workflow.js';
+import { BOARD_KINDS, ChorusError, VENDORS, type ChorusWindow, type Reader } from '../core/types.js';
 import { startDetached } from '../detach.js';
 import { wrapWithDataBoundary } from '../memory/shallow.js';
 import { MemoryStore } from '../memory/store.js';
+import { passBaton, ringWorker } from '../relay.js';
 
 export interface McpOptions {
   home?: string;
@@ -20,6 +23,10 @@ export interface McpOptions {
   syncTargets?: Record<string, string | null>;
   // 调用方主窗口的名字，写布告板时当作 author，加载人格时按此标识匹配
   agentName?: string;
+  // 这个 MCP 进程属于哪个窗口。会话号重连后不变，进程号给门铃认窗口用
+  window?: { sessionId?: string | null; hostPid?: number | null; project?: string | null };
+  // 由 worker 拉起的 MCP：不算主窗口，通知只给看、不算已读
+  worker?: boolean;
 }
 
 function errorResult(err: unknown) {
@@ -57,6 +64,8 @@ export function createChorusMcpServer(options: McpOptions = {}): {
   store: ChorusStore;
   getMemoryStore: () => MemoryStore;
   closeMemoryStore: () => void;
+  /** 窗口关了：没取走的通知留给同项目里接手的窗口 */
+  leave: () => void;
 } {
   const home = options.home ?? defaultHome();
   const store = options.store ?? ChorusStore.open({ home });
@@ -80,6 +89,30 @@ export function createChorusMcpServer(options: McpOptions = {}): {
     'main-agent';
   const server = new McpServer({ name: 'chorus', version: '0.2.0' }, { instructions: collaborationGuide });
 
+  // 窗口登记：第一次来协调时才记一笔，只用记忆、不派活的会话不留痕迹。
+  // 同一个客户端会话重新连上来，要马上续上原来那个窗口，不然它的通知会被当成没人要。
+  const sessionId = options.window?.sessionId || null;
+  const openSeat = () => store.openWindow({ ...options.window, agent: agentName, sessionId, pid: process.pid });
+  let seat: ChorusWindow | null = !options.worker && sessionId && store.findWindowBySession(agentName, sessionId) ? openSeat() : null;
+  const me = (): Reader => {
+    if (!options.worker) seat ??= openSeat();
+    return { agent: agentName, windowId: seat?.windowId ?? null };
+  };
+  const leave = (): void => {
+    if (seat) store.closeWindow(seat.windowId, process.pid);
+    seat = null;
+  };
+  // 谁派的谁收：一份计划是一件事，协调权整份一起转
+  const adopt = (taskId: string): void => {
+    if (!options.worker) store.adopt(planOf(store, taskId)?.steps.map((s) => s.taskId) ?? [taskId], me());
+  };
+
+  // 答完一个问题、批完一个审批，后面的步骤可能就绪了：顺手接上，并把接了什么告诉调用方
+  const withRelay = <T extends object>(data: T, taskId: string): T & { relay?: string[] } => {
+    const relay = passBaton(store, home, taskId);
+    return relay.length ? { ...data, relay } : data;
+  };
+
   server.registerTool('chorus_activity', {
     description: '把 ChatGPT Work 或 Claude Cowork 的项目活动记入本机工作台，无需创建任务。client 为 work 或 cowork，project 为本机项目绝对路径，summary 仅写简短进展，files 只列本次实际改动。首次可省略 session，后续沿用返回值。不要传对话原文或文件内容。',
     inputSchema: activitySchema.shape,
@@ -88,18 +121,21 @@ export function createChorusMcpServer(options: McpOptions = {}): {
   server.registerTool('chorus_workflow_plan', {
     description: '保存协作计划，不启动执行。workflow_id 取唯一英文短名。steps 按依赖顺序列出 id、role、vendor、goal；after 填前置步骤编号，无依赖的可并行。默认只读。handoff=full 表示交接直接上游的完整最终回复，默认 summary。写入各自独立分支，不自动合并。例：前后端并行，或不同角色推演后由记录员汇总。',
     inputSchema: planSchema.shape,
-  }, guard((a: z.input<typeof planSchema>) => planWorkflow(store, agentName, a)));
+  }, guard((a: z.input<typeof planSchema>) => planWorkflow(store, agentName, a, me().windowId)));
 
   server.registerTool('chorus_workflow_status', {
     description: '省略编号列出最近创建的协作计划。指定 workflow_id 查看每个角色的进度、结论、产物、追问和阻塞原因。只启动 ready 步骤，review 需核对报告。不会清除通知。',
     inputSchema: { workflow_id: key.optional() },
-  }, guard((a: { workflow_id?: string }) => a.workflow_id ? workflowStatus(store, a.workflow_id) :
-    store.db.prepare("SELECT json_extract(value,'$.workflow_id') AS workflow_id, json_extract(value,'$.title') AS title, json_extract(value,'$.createdAt') AS createdAt FROM meta WHERE key GLOB 'workflow:*' ORDER BY createdAt DESC LIMIT 50").all()));
+  }, guard((a: { workflow_id?: string }) => a.workflow_id ? workflowStatus(store, a.workflow_id) : listWorkflows(store)));
 
   server.registerTool('chorus_workflow_run', {
     description: '并行启动指定的就绪步骤，自动附带直接上游的结论和产物引用。重复调用返回已有执行。只在用户授权修改时设 allow_write。传递原文或将当前窗口可见对话放入 context 交给单个步骤时，须先获用户授权并设 allow_context。主 Agent 调 status 后决定何时启动下一批，失败用原任务单独重试。',
     inputSchema: { workflow_id: key, steps: z.array(key).min(1).max(12), allow_write: z.boolean().optional(), allow_context: z.boolean().optional(), context: z.string().trim().min(1).max(40000).optional() },
-  }, guard((a: { workflow_id: string; steps: string[]; allow_write?: boolean; allow_context?: boolean; context?: string }) => runSteps(store, home, a.workflow_id, a.steps, a.allow_write, undefined, a)));
+  }, guard((a: { workflow_id: string; steps: string[]; allow_write?: boolean; allow_context?: boolean; context?: string }) => {
+    const started = runSteps(store, home, a.workflow_id, a.steps, a.allow_write, undefined, a);
+    adopt(workflowStatus(store, a.workflow_id).steps[0]!.taskId);
+    return started;
+  }));
 
   server.registerTool(
     'chorus_task_create',
@@ -121,6 +157,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
         baseRef: a.base_ref ?? null,
         gates: a.gates ?? [],
         coordinator: agentName,
+        windowId: me().windowId,
       }),
     ),
   );
@@ -142,20 +179,30 @@ export function createChorusMcpServer(options: McpOptions = {}): {
 
   server.registerTool(
     'chorus_task_claim',
-    { description: '把任务的协调权交给当前主窗口（只记账，不影响正在跑的派遣）。', inputSchema: { task_id: z.string() } },
-    guard((a: { task_id: string }) => store.claimCoordination(a.task_id, agentName)),
+    { description: '把任务的协调权交给当前主窗口，之后它的通知归你；属于协作计划的，整份计划一起转。不影响正在跑的派遣。', inputSchema: { task_id: z.string() } },
+    guard((a: { task_id: string }) => {
+      const task = store.getTask(a.task_id);
+      if (options.worker) throw new ChorusError('invalid_state', '你是被派来干活的，协调权归主窗口');
+      adopt(task.taskId);
+      return store.getTask(task.taskId);
+    }),
   );
 
   server.registerTool(
     'chorus_board_post',
     {
       description:
-        '往任务布告板写一条结论。kind 只能是 contract（硬约束，必达）/ milestone / question / artifact_ref；body ≤1500 字符。不要写日志、草稿、报错堆栈。',
-      inputSchema: { task_id: z.string(), kind: kindEnum, body: z.string().min(1), refs: z.array(z.string()).optional() },
+        '往任务布告板写一条结论。kind 只能是 contract（硬约束，必达）/ milestone / question / artifact_ref；body ≤1500 字符。不要写日志、草稿、报错堆栈。to 写给指定的 worker：协作计划里填步骤编号，单个任务填 codex / claude / agy。它会续着原来的会话醒来（只读）。回答它的追问用 milestone，它看完接着干；question 是反过来问它一句，它只回答，不重做。',
+      inputSchema: { task_id: z.string(), kind: kindEnum, body: z.string().min(1), refs: z.array(z.string()).optional(), to: z.string().optional() },
     },
-    guard((a: { task_id: string; kind: string; body: string; refs?: string[] }) =>
-      store.postEntry({ taskId: a.task_id, kind: a.kind as never, body: a.body, refs: a.refs ?? [], author: agentName }),
-    ),
+    guard((a: { task_id: string; kind: string; body: string; refs?: string[]; to?: string }) => {
+      const to = a.to ? resolveWorker(store, a.task_id, a.to) : null;
+      if (to && options.worker) throw new ChorusError('invalid_state', '你是被派来干活的：要问同事，写在回报块的 messages 里，Chorus 会转达');
+      const entry = store.postEntry({ taskId: a.task_id, kind: a.kind as never, body: a.body, refs: a.refs ?? [], author: agentName, to });
+      if (!to) return entry;
+      const { note, dispatchId } = ringWorker(store, home, to, undefined, !store.owns(store.getTask(to.taskId), me()));
+      return { ...entry, delivery: note, wokenDispatchId: dispatchId };
+    }),
   );
 
   server.registerTool(
@@ -172,8 +219,11 @@ export function createChorusMcpServer(options: McpOptions = {}): {
 
   server.registerTool(
     'chorus_entry_status',
-    { description: '把条目标成 resolved（问题已答）或 superseded（约束被新约束取代）。', inputSchema: { entry_id: z.string(), status: z.enum(['open', 'resolved', 'superseded']) } },
-    guard((a: { entry_id: string; status: 'open' | 'resolved' | 'superseded' }) => store.setEntryStatus(a.entry_id, a.status)),
+    { description: '把条目标成 resolved（问题已答）或 superseded（约束被新约束取代）。协作计划里因此就绪的只读步骤会自动启动。', inputSchema: { entry_id: z.string(), status: z.enum(['open', 'resolved', 'superseded']) } },
+    guard((a: { entry_id: string; status: 'open' | 'resolved' | 'superseded' }) => {
+      const entry = store.setEntryStatus(a.entry_id, a.status);
+      return withRelay(entry, entry.taskId);
+    }),
   );
 
   server.registerTool(
@@ -211,7 +261,7 @@ export function createChorusMcpServer(options: McpOptions = {}): {
       }) => {
         const cfg = loadConfig(home);
         const route = selectRoute(cfg, a.vendor, a.tier);
-        return startDetached(
+        const started = startDetached(
           store,
           home,
           { taskId: a.task_id, vendor: route.vendor, mode: a.mode, profile: a.profile, idemKey: a.idem_key, replace: a.replace },
@@ -224,6 +274,8 @@ export function createChorusMcpServer(options: McpOptions = {}): {
             }),
           },
         );
+        adopt(a.task_id);
+        return started;
       },
     ),
   );
@@ -242,8 +294,15 @@ export function createChorusMcpServer(options: McpOptions = {}): {
 
   server.registerTool(
     'chorus_notifications',
-    { description: '取走未读通知（只有完成、追问、审批、失败四类；心跳不打扰你）。', inputSchema: { task_id: z.string().optional() } },
-    guard((a: { task_id?: string }) => store.pullNotifications({ taskId: a.task_id })),
+    { description: '取走归你这个窗口的未读通知（只有完成、追问、审批、失败四类；心跳不打扰你）。别的窗口协调的任务，给 task_id 可以看，不算已读；要接手先用 chorus_task_claim。', inputSchema: { task_id: z.string().optional() } },
+    async (a: { task_id?: string }) => {
+      const res = await guard(() => store.pullNotifications({ taskId: a.task_id, reader: me(), peek: options.worker }))(a);
+      const others = options.worker ? [] : store.unreadElsewhere(me());
+      if (others.length) {
+        res.content.push({ type: 'text', text: `别的窗口还有通知没取：${others.slice(0, 5).map((o) => `${o.taskId}（${o.coordinator}）${o.unread} 条`).join('、')}${others.length > 5 ? ` 等 ${others.length} 件任务` : ''}。那是它们的，除非用户让你接手。` });
+      }
+      return res;
+    },
   );
 
   server.registerTool(
@@ -261,7 +320,10 @@ export function createChorusMcpServer(options: McpOptions = {}): {
   server.registerTool(
     'chorus_answer_ambiguity',
     { description: '代答 ambiguity 级别的审批（普通需求歧义）。对 human_permission 调用会被拒绝。', inputSchema: { approval_id: z.string(), decision: z.enum(['approved', 'denied']) } },
-    guard((a: { approval_id: string; decision: 'approved' | 'denied' }) => store.decideApproval(a.approval_id, a.decision, { actor: 'agent', name: agentName, via: 'mcp' })),
+    guard((a: { approval_id: string; decision: 'approved' | 'denied' }) => {
+      const approval = store.decideApproval(a.approval_id, a.decision, { actor: 'agent', name: agentName, via: 'mcp' });
+      return withRelay(approval, approval.taskId);
+    }),
   );
 
   server.registerTool(
@@ -464,29 +526,42 @@ export function createChorusMcpServer(options: McpOptions = {}): {
     },
   );
 
-  return { server, store, getMemoryStore, closeMemoryStore };
+  return { server, store, getMemoryStore, closeMemoryStore, leave };
 }
 
 export async function startMcpServer(options: McpOptions = {}): Promise<void> {
-  const { server, store, closeMemoryStore } = createChorusMcpServer(options);
+  const agent = options.agentName ?? process.env.CHORUS_AGENT ?? '';
+  const { server, store, closeMemoryStore, leave } = createChorusMcpServer({
+    worker: insideWorker(),
+    window: {
+      // 只有 Claude Code 会给 MCP 会话号。别家从 Claude 的终端里启动时会继承到同一个变量，那不是它的
+      sessionId: agent.startsWith('claude') ? process.env.CLAUDE_CODE_SESSION_ID : null,
+      hostPid: process.ppid,
+      project: process.env.CLAUDE_PROJECT_DIR || process.cwd(),
+    },
+    ...options,
+  });
   const transport = new StdioServerTransport();
   let closed = false;
-  const shutdown = async () => {
+  const release = () => {
     if (closed) return;
     closed = true;
     try {
-      await server.close();
+      leave();
     } finally {
       closeMemoryStore();
       store.close();
     }
   };
-  transport.onclose = () => {
-    closeMemoryStore();
-    store.close();
-  };
-  process.once('SIGINT', () => void shutdown().finally(() => process.exit(0)));
-  process.once('SIGTERM', () => void shutdown().finally(() => process.exit(0)));
+  const shutdown = () => void server.close().catch(() => {}).finally(() => {
+    release();
+    process.exit(0);
+  });
+  transport.onclose = release;
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+  // 客户端退出时只会断开标准输入，不发信号；进程自己走完，在这里收尾
+  process.once('exit', release);
   await server.connect(transport);
 }
 

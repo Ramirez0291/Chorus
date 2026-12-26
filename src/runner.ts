@@ -3,15 +3,19 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { loadConfig } from './core/config.js';
 import { buildHandoff } from './core/context.js';
+import { openAsks, pendingMail, resolveWorker, senderOf, waitingOn, type Worker } from './core/mail.js';
 import { defaultHome } from './core/db.js';
 import { runGates, type GateResult } from './core/gates.js';
+import { isAlive } from './core/proc.js';
 import { parseReport } from './core/report.js';
-import type { ChorusStore } from './core/store.js';
+import { isChat, type ChorusStore } from './core/store.js';
+import { peersOf } from './core/workflow.js';
 import {
   BOARD_BODY_MAX,
   ChorusError,
   type Adapter,
   type AdapterRunResult,
+  type BoardEntry,
   type BoardKind,
   type Dispatch,
   type DispatchMode,
@@ -25,6 +29,7 @@ import * as realWorktree from './core/worktree.js';
 import { loadPersonaBody, personaNameOf } from './memory/config.js';
 import { resolveMemoryHome } from './memory/paths.js';
 import { MemoryStore } from './memory/store.js';
+import { picksUpMail } from './relay.js';
 
 export interface WorktreeApi {
   isGitRepo(dir: string): Promise<boolean>;
@@ -44,6 +49,8 @@ export interface RunnerDeps {
 
 export interface ExecuteOptions {
   handoffContext?: string;
+  // 只在用新会话开跑时附上：续会话的话，这些它已经看过了
+  freshContext?: string;
   instruction?: string;
   timeoutMs?: number;
   maxTokens?: number;
@@ -77,6 +84,7 @@ export interface RunDispatchResult {
 
 const DEFAULT_TIMEOUT_MS = 20 * 60_000;
 const MAX_ITEMS_PER_KIND = 10;
+const MAX_MESSAGES = 5;
 
 export function branchName(taskId: string, dispatchId: number): string {
   return `chorus/${taskId}/d${dispatchId}`;
@@ -220,7 +228,8 @@ async function runClaimed(store: ChorusStore, dispatch: Dispatch, opts: ExecuteO
     const basePrompt = opts.instruction?.trim()
       ? handoff.text.replace('## 硬约束', () => `## 本次派遣要做的事\n${opts.instruction!.trim()}\n\n## 硬约束`)
       : handoff.text;
-    const prompt = opts.handoffContext ? basePrompt.replace('# Chorus 交接包', () => '# Chorus 交接包\n\n' + opts.handoffContext) : basePrompt;
+    const context = opts.handoffContext ?? (handoff.mode === 'fresh' ? opts.freshContext : undefined);
+    const prompt = context ? basePrompt.replace('# Chorus 交接包', () => '# Chorus 交接包\n\n' + context) : basePrompt;
     const ac = new AbortController();
     // 别人在外面 abandon 了这次派遣：杀掉 worker，核实进程退出（worker-stop）
     const poll = setInterval(() => {
@@ -304,16 +313,19 @@ async function runClaimed(store: ChorusStore, dispatch: Dispatch, opts: ExecuteO
   } catch (err) {
     return fail(`无法准备记忆与 Agent 指令：${err instanceof Error ? err.message : String(err)}`);
   }
-  let handoff = buildHandoff(store, {
-    taskId,
-    dispatchId,
-    vendor: dispatch.vendor,
-    profile: dispatch.profile,
-    maxTokens: opts.maxTokens,
-    workdir: cwd,
-    softMemories: memCtx.softMemories,
-    persona: memCtx.persona,
-  });
+  const pack = (): HandoffPacket =>
+    buildHandoff(store, {
+      taskId,
+      dispatchId,
+      vendor: dispatch.vendor,
+      profile: dispatch.profile,
+      maxTokens: opts.maxTokens,
+      workdir: cwd,
+      softMemories: memCtx.softMemories,
+      persona: memCtx.persona,
+      peers: peersOf(store, taskId, dispatch.vendor),
+    });
+  let handoff = pack();
   result.handoffMode = handoff.mode;
   log(`handoff ${handoff.mode}，约 ${handoff.estimatedTokens} tokens，含 ${handoff.includedEntryIds.length} 条，省略 ${handoff.droppedEntryIds.length} 条${handoff.mode === 'fresh' && memCtx.softMemories.length ? `，附带 ${memCtx.softMemories.length} 条软记忆` : ''}`);
   let run = await runOnce(handoff);
@@ -329,16 +341,7 @@ async function runClaimed(store: ChorusStore, dispatch: Dispatch, opts: ExecuteO
     }
     if (dropped) {
       notes.push(`原生会话 ${handoff.nativeSessionId} 续不上，已丢弃游标并用新会话重来`);
-      handoff = buildHandoff(store, {
-        taskId,
-        dispatchId,
-        vendor: dispatch.vendor,
-        profile: dispatch.profile,
-        maxTokens: opts.maxTokens,
-        workdir: cwd,
-        softMemories: memCtx.softMemories,
-        persona: memCtx.persona,
-      });
+      handoff = pack();
       result.handoffMode = handoff.mode;
       run = await runOnce(handoff);
     }
@@ -398,6 +401,8 @@ async function runClaimed(store: ChorusStore, dispatch: Dispatch, opts: ExecuteO
   } });
   result.report = report;
   const authorName = `${dispatch.vendor}#d${dispatchId}`;
+  // 问同事去了：对方都会自己醒来回答的话，这一轮就没有主窗口的事
+  let asking = false;
   try {
     const post = (kind: BoardKind, items: string[]) => {
       for (const body of items.slice(0, MAX_ITEMS_PER_KIND)) store.postEntry({ taskId, kind, body: clip(body), author: authorName, dispatchId });
@@ -409,6 +414,18 @@ async function runClaimed(store: ChorusStore, dispatch: Dispatch, opts: ExecuteO
       store.requestApproval({ taskId, dispatchId, kind: 'human_permission', action: a.action, scope: a.scope, ttlMinutes: opts.approvalTtlMinutes });
     }
     if (report.status === 'missing') store.audit('report_missing', { taskId, dispatchId });
+    if (report.status !== 'failed') {
+      const cfg = loadConfig(home);
+      const waits = report.status === 'question';
+      const messages = report.messages.slice(0, MAX_MESSAGES).map((m) => ({ ...m, worker: colleague(store, dispatch, m.to) }));
+      for (const m of messages) {
+        // 写错了人也不能把话弄丢：退给主窗口。已经说 done 的不等回答，留言只当补充说明
+        if (!m.worker) post('question', [`（想问 ${m.to}，但没有这个同事）${m.body}`]);
+        else store.postEntry({ taskId, dispatchId, kind: waits ? 'question' : 'milestone', body: clip(m.body), author: authorName, to: m.worker });
+      }
+      asking = waits && messages.length > 0 && !report.questions.length && !report.needsApproval.length &&
+        messages.every((m) => m.worker !== null && picksUpMail(store, cfg, m.worker));
+    }
   } catch (err) {
     if (!isStale(err)) throw err;
     notes.push('写布告板时被围栏拒绝，结果丢弃');
@@ -476,8 +493,20 @@ async function runClaimed(store: ChorusStore, dispatch: Dispatch, opts: ExecuteO
 
   // ---- 6. 上报（围栏），确认交付后才推进会话游标 ----
   const summary = [report.status === 'question' ? '（有问题待回答）' : '', report.summary || run.finalText.trim().slice(-300)].join('').trim();
+  // 被叫醒来答话的，没按格式回报也算答了；干活的必须写明 done
+  const answered = outcome === 'succeeded' && (report.status === 'done' || (isChat(dispatch) && report.status === 'missing'));
   try {
-    result.dispatch = store.reportDispatch(taskId, dispatchId, { outcome, summary, error, nativeSessionId: run.nativeSessionId });
+    const asks = answered ? openAsks(store, dispatch, handoff.uptoSeq) : [];
+    const passedOn = replyTo(store, dispatch, asks, summary, authorName);
+    const settled = answered && !isChat(dispatch) ? moot(store, dispatch, handoff.uptoSeq) : [];
+    result.dispatch = store.reportDispatch(taskId, dispatchId, {
+      outcome,
+      summary,
+      error,
+      nativeSessionId: run.nativeSessionId,
+      resolves: [...asks, ...settled].map((e) => e.entryId),
+      quiet: asking || passedOn,
+    });
   } catch (err) {
     if (!isStale(err)) throw err;
     notes.push('上报时被围栏拒绝（派遣已被放弃或替换），结果不算数');
@@ -500,10 +529,41 @@ async function runClaimed(store: ChorusStore, dispatch: Dispatch, opts: ExecuteO
   return result;
 }
 
+function colleague(store: ChorusStore, me: Dispatch, to: string): Worker | null {
+  try {
+    const w = resolveWorker(store, me.taskId, to);
+    return w.taskId === me.taskId && w.vendor === me.vendor ? null : w;
+  } catch (err) {
+    if (err instanceof ChorusError && err.code === 'invalid_input') return null;
+    throw err;
+  }
+}
+
+// 它说做完了，问出去的就都了结：同事还没答的不用再答；主窗口回复过它的，之前问主窗口的也算答过
+function moot(store: ChorusStore, d: Dispatch, uptoSeq: number): BoardEntry[] {
+  const { colleagues, main } = waitingOn(store, d);
+  const reply = pendingMail(store, d).filter((e) => e.seq <= uptoSeq && e.dispatchId === null && e.kind !== 'question').pop();
+  return [...colleagues, ...(reply ? main.filter((e) => e.seq < reply.seq) : [])];
+}
+
+// 谁问的，答案就回给谁。返回 true 表示专程来答话、而且提问的都是同事：他们会自己接着干，不用惊动主窗口
+function replyTo(store: ChorusStore, d: Dispatch, asks: BoardEntry[], answer: string, author: string): boolean {
+  const askers = new Map<string, Worker | null>();
+  for (const e of asks) {
+    const w = senderOf(store, e);
+    askers.set(w ? `${w.taskId}:${w.vendor}` : '', w);
+  }
+  for (const w of askers.values()) {
+    if (w) store.postEntry({ taskId: d.taskId, dispatchId: d.dispatchId, kind: 'milestone', body: clip(answer), author, to: w });
+  }
+  return isChat(d) && askers.size > 0 && [...askers.values()].every((w) => w !== null && store.getProviderSession(w.taskId, w.vendor, w.profile) !== null);
+}
+
 // 孤儿扫描：状态还是 running、但 runner 进程已经不在 → 标成 unknown 等人对账，绝不自动重试
-export function scanOrphans(store: ChorusStore): number[] {
+export function scanOrphans(store: ChorusStore, taskIds?: string[]): number[] {
   const marked: number[] = [];
   for (const task of store.listTasks({ status: 'open' })) {
+    if (taskIds && !taskIds.includes(task.taskId)) continue;
     if (task.activeDispatchId === null) continue;
     const d = store.getDispatch(task.activeDispatchId);
     if (d.status !== 'running' || d.pid === null) continue;
@@ -517,13 +577,4 @@ export function scanOrphans(store: ChorusStore): number[] {
     }
   }
   return marked;
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EPERM';
-  }
 }
