@@ -84,7 +84,7 @@ node dist/cli/index.js hook claude             # 先看看要改什么，加 --d
 
 它往 Claude Code 的 `settings.json` 里加一条 Stop 钩子，动手前先备份，别的钩子不碰。以后窗口每说完一轮，后台就有一个等待进程盯着这个窗口派出去的活。活干完了、有追问、在等审批、失败了，或者轮到写入步骤，它会把空闲的窗口叫醒。中间某一步做完、后面还在自己跑的，不来打扰。门铃只敲门，通知由窗口自己去取，敲了没人应也不会丢。要是你让 Claude Code 每个工具都先问你，记得在 `/permissions` 里放行 `mcp__chorus__chorus_notifications` 和 `mcp__chorus__chorus_workflow_status`，不然人不在的时候，它醒了也会停在弹窗上。
 
-Codex 和 Antigravity 的窗口没有这种钩子。派活的时候，Chorus 会把 `chorus wait <计划或任务>` 这条命令一起交给它，在 shell 里跑着，有动静就返回，默认最多等 10 分钟。取通知、看进展的工具都标明了不改东西，Codex 不会为它们弹窗；派活照旧要你点头。
+Codex 和 Antigravity 的窗口没有这种钩子。派活的时候，Chorus 会把 `chorus wait <计划或任务>` 这条命令一起交给它，在 shell 里跑着，有动静就返回，默认最多等 10 分钟。看进展、取通知的工具都如实标注过，Codex 不会为它们弹窗；派活照旧要你点头。
 
 通知认窗口：A 窗口派的活，B 窗口只看得到还有几条没取，拿不走。原来的窗口关了，同一家客户端在同一个项目里新开的窗口会接手。
 
@@ -281,7 +281,7 @@ node dist/cli/index.js wait shop-01 --timeout 30m
 光夸自己没意思，现在版本还不够完美的地方直接摊开说：
 
 - **三家适配器目前还是“一次性 CLI”**：现在走的是 `codex exec` / `agy -p` / `claude -p`，能观察（Codex）、能中断、能续会话，但**还不能半路暂停追问或中途弹审批**，Worker 只能在跑完这一轮后的回报里提出 `question` 或 `needs_approval`。升级到 `codex app-server`、`agy acp`、Claude Agent SDK 双向通道是下一步的事。问同事也一样，跑完这一轮，话才送得出去。
-- **门铃只有 Claude Code 有**：Codex 和 Antigravity 的窗口得自己跑着 `chorus wait`。Claude Code 那边也不能一直叫，你不说话的时候，最多连着叫醒 8 次。脚本里的 `claude -p` 装了门铃之后，会等派出去的活有了结果才退出。
+- **门铃只有 Claude Code 有**：Codex 和 Antigravity 的窗口得自己跑着 `chorus wait`，等的时候窗口占着。Claude Code 那边也不能一直叫，你不说话的时候，最多连着叫醒 8 次。脚本里的 `claude -p` 装了门铃之后，会等派出去的活有了结果才退出。
 - **矛盾和重复靠规则认，认不全**：「不再用 Vercel」「改成 Cloudflare」这种写明白的，认得出来。拐着弯说的会漏，运气好会列进“可能重复”。用词完全不一样的两条，说的是同一件事也看不出来，这里没接向量检索。
 - **「只有你能动」防的是顺手代劳，防不住存心绕**：记忆是普通的 Markdown，状态在 SQLite 里，一个能在你账号下随便跑命令的 Agent 真要绕，直接改文件就行。这一层得靠各家客户端自己的沙箱和权限弹窗。
 - **worktree 故意不自动合也不自动删**：每次写派遣的成果落在 `chorus/<task>/d<n>` 分支，目录在 `~/.chorus/worktrees/`。验收完自己 `git merge`，麻烦一点，但心里踏实。
